@@ -50,7 +50,8 @@ class AccountingController extends Controller
         }
 
         $cacheKey = "accounting_subscription_master_{$year}";
-        $isYearCached = \Illuminate\Support\Facades\Cache::has($cacheKey);
+        $isYearCached = \Illuminate\Support\Facades\Cache::store('file')->has($cacheKey)
+            || \Illuminate\Support\Facades\Cache::has($cacheKey);
 
         $hasQuery = $request->filled('start_month') || $request->filled('end_month') || $request->boolean('generate') || $syncType !== null;
         $reportData = null;
@@ -426,13 +427,15 @@ class AccountingController extends Controller
 
         // Check cache for this year's master data
         $masterCacheKey = "uninvoiced_accounting_master_{$year}";
-        $isYearCached = \Illuminate\Support\Facades\Cache::has($masterCacheKey);
+        $isYearCached = \Illuminate\Support\Facades\Cache::store('file')->has($masterCacheKey)
+            || \Illuminate\Support\Facades\Cache::has($masterCacheKey);
         $lastSyncedAt = \Illuminate\Support\Facades\Cache::get("uninvoiced_last_synced_{$year}");
         $lastSyncFormatted = !empty($lastSyncedAt) ? \Carbon\Carbon::parse($lastSyncedAt, 'UTC')->diffForHumans() : 'Never';
 
         $reportData = null;
         if ($isYearCached) {
-            $masterData = \Illuminate\Support\Facades\Cache::get($masterCacheKey);
+            $masterData = \Illuminate\Support\Facades\Cache::store('file')->get($masterCacheKey)
+                ?? \Illuminate\Support\Facades\Cache::get($masterCacheKey);
             $reportData = $this->odooService->compileUninvoicedReport(
                 $masterData,
                 $cutoffDate,
@@ -608,7 +611,8 @@ class AccountingController extends Controller
         $format = $request->input('format', 'detailed');
 
         $masterCacheKey = "uninvoiced_accounting_master_{$year}";
-        $masterData = \Illuminate\Support\Facades\Cache::get($masterCacheKey);
+        $masterData = \Illuminate\Support\Facades\Cache::store('file')->get($masterCacheKey)
+            ?? \Illuminate\Support\Facades\Cache::get($masterCacheKey);
 
         if (empty($masterData)) {
             $masterData = $this->odooService->fetchUninvoicedAccountingMaster($year);
@@ -745,7 +749,8 @@ class AccountingController extends Controller
         $type = $request->input('type', 'detailed'); // 'summary' or 'detailed'
 
         $masterCacheKey = "uninvoiced_accounting_master_{$year}";
-        $masterData = \Illuminate\Support\Facades\Cache::get($masterCacheKey);
+        $masterData = \Illuminate\Support\Facades\Cache::store('file')->get($masterCacheKey)
+            ?? \Illuminate\Support\Facades\Cache::get($masterCacheKey);
 
         if (empty($masterData)) {
             $masterData = $this->odooService->fetchUninvoicedAccountingMaster($year);
