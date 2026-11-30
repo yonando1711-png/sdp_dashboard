@@ -212,7 +212,7 @@ class LorListSoService
 
         // Safe fields confirmed to exist on sale.order
         $fields = [
-            'id', 'name', 'client_order_ref', 'partner_id', 'date_order',
+            'id', 'name', 'state', 'client_order_ref', 'partner_id', 'date_order',
             'user_id', 'team_id', 'rental_type', 'rental_status',
             'actual_start_rental', 'actual_end_rental', 'rental_start_date',
             'rental_return_date', 'initial_end_date', 'is_terminate', 'is_force_close', 'is_extended', 'is_tender',
@@ -387,6 +387,16 @@ class LorListSoService
                 continue;
             }
             if (($order['rental_type'] ?? '') === 'none') {
+                continue;
+            }
+
+            // Strictly exclude Quotations (draft or sent state) - only confirmed or cancelled SOs belong in List SO
+            $soState = $order['state'] ?? '';
+            if (in_array($soState, ['draft', 'sent'])) {
+                // Self-cleaning: Automatically purge from unprinted queue if it was mistakenly saved
+                LorSmdSoItem::where('so_number', $soName)
+                    ->where('is_printed', false)
+                    ->delete();
                 continue;
             }
 
