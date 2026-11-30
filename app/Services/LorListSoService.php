@@ -322,19 +322,23 @@ class LorListSoService
                     $moveLines = $this->odooService->execute('stock.move.line', 'search_read', [
                         [
                             ['origin', 'in', $soChunk],
-                            ['state', '=', 'done'],
+                            ['state', 'in', ['assigned', 'done']],
                             ['location_dest_id.complete_name', 'ilike', 'Rental'],
                         ]
                     ], [
-                        'fields' => ['origin', 'lot_id', 'date'],
+                        'fields' => ['origin', 'lot_id', 'date', 'state'],
                         'order'  => 'date asc, id asc',
                     ]);
                     foreach ($moveLines as $ml) {
                         $orig = $ml['origin'];
-                        if (!isset($dispatchedLotsBySo[$orig]) && !empty($ml['lot_id'])) {
-                            $dispatchedLotsBySo[$orig] = [
+                        if (!empty($ml['lot_id'])) {
+                            if (!isset($dispatchedLotsBySo[$orig])) {
+                                $dispatchedLotsBySo[$orig] = [];
+                            }
+                            $dispatchedLotsBySo[$orig][] = [
                                 'lot_id'   => is_array($ml['lot_id']) ? $ml['lot_id'][0] : $ml['lot_id'],
                                 'lot_name' => is_array($ml['lot_id']) ? $ml['lot_id'][1] : $ml['lot_id'],
+                                'state'    => $ml['state'] ?? '',
                             ];
                         }
                     }
@@ -458,10 +462,16 @@ class LorListSoService
             $isOriginal = $mainLine['is_original'] ?? true;
             $reservedLotId = !empty($mainLine['reserved_lot_ids'][0]) ? $mainLine['reserved_lot_ids'][0] : null;
 
-            if (isset($dispatchedLotsBySo[$soName])) {
-                $dispatched = $dispatchedLotsBySo[$soName];
-                if (($reservedLotId && $dispatched['lot_id'] != $reservedLotId) || !$isOriginal) {
-                    $rbo = $dispatched['lot_name'];
+            if (!empty($dispatchedLotsBySo[$soName])) {
+                $rboCandidate = null;
+                foreach ($dispatchedLotsBySo[$soName] as $dispatched) {
+                    if (($reservedLotId && $dispatched['lot_id'] != $reservedLotId) || !$isOriginal) {
+                        $rboCandidate = $dispatched['lot_name'];
+                        break;
+                    }
+                }
+                if ($rboCandidate) {
+                    $rbo = $rboCandidate;
                 }
             } elseif (!$isOriginal) {
                 if (!empty($mainLine['pickedup_lot_ids'][0])) {
@@ -497,12 +507,15 @@ class LorListSoService
                     try {
                         $startDt = Carbon::parse($order['actual_start_rental'] ?? $order['rental_start_date'] ?? $startDate);
                         $endDt = Carbon::parse($order['actual_end_rental'] ?? $order['rental_return_date'] ?? $endDate);
-                        $diffHours = $startDt->diffInHours($endDt);
-                        $diffDays = $startDt->diffInDays($endDt);
-                        if ($diffHours < 24 && $diffHours > 0) {
-                            $durationMonths = "{$diffHours} jam";
-                        } elseif ($diffDays > 0) {
-                            $durationMonths = "{$diffDays} hari";
+                        $diffHours = (int) $startDt->diffInHours($endDt);
+                        $days = (int) floor($diffHours / 24);
+                        $remHours = $diffHours % 24;
+                        if ($days > 0 && $remHours > 0) {
+                            $durationMonths = "{$days} hari {$remHours} jam";
+                        } elseif ($days > 0) {
+                            $durationMonths = "{$days} hari";
+                        } elseif ($remHours > 0) {
+                            $durationMonths = "{$remHours} jam";
                         } else {
                             $durationMonths = "1 hari";
                         }
@@ -517,7 +530,12 @@ class LorListSoService
                         $eCarbon = Carbon::parse($endDate)->addDay();
                         $diff = $sCarbon->diff($eCarbon);
                         $m = $diff->y * 12 + $diff->m;
-                        $durationMonths = ($diff->d > 0 && $diff->d < 28) ? "{$m} MONTHS {$diff->d} DAYS" : "{$m} MONTHS";
+                        $d = $diff->d;
+                        if ($d >= 28) {
+                            $m++;
+                            $d = 0;
+                        }
+                        $durationMonths = ($d > 0) ? "{$m} MONTHS {$d} DAYS" : "{$m} MONTHS";
                     } catch (\Exception $e) {
                         $durationMonths = null;
                     }

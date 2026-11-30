@@ -317,12 +317,22 @@
                 </tr>
                 @foreach($terminate as $item)
                 @php
-                    $actualMonths = ($item->start_date && $item->actual_end_rental_date)
-                        ? max(0, (int) round(\Carbon\Carbon::parse($item->start_date)->diffInMonths(\Carbon\Carbon::parse($item->actual_end_rental_date)))) . ' BLN'
-                        : '-';
-                    $sisaMonths = ($item->actual_end_rental_date && $item->end_date)
-                        ? max(0, (int) round(\Carbon\Carbon::parse($item->actual_end_rental_date)->diffInMonths(\Carbon\Carbon::parse($item->end_date)))) . ' BLN'
-                        : '-';
+                    $actualMonths = '-';
+                    if ($item->start_date && $item->actual_end_rental_date) {
+                        $diffAct = \Carbon\Carbon::parse($item->start_date)->diff(\Carbon\Carbon::parse($item->actual_end_rental_date)->addDay());
+                        $actM = $diffAct->y * 12 + $diffAct->m;
+                        $actD = $diffAct->d;
+                        if ($actD >= 28) { $actM++; $actD = 0; }
+                        $actualMonths = ($actD > 0) ? "{$actM} BLN {$actD} HARI" : "{$actM} BLN";
+                    }
+                    $sisaMonths = '-';
+                    if ($item->actual_end_rental_date && $item->end_date) {
+                        $diffSisa = \Carbon\Carbon::parse($item->actual_end_rental_date)->diff(\Carbon\Carbon::parse($item->end_date));
+                        $sisaM = $diffSisa->y * 12 + $diffSisa->m;
+                        $sisaD = $diffSisa->d;
+                        if ($sisaD >= 28) { $sisaM++; $sisaD = 0; }
+                        $sisaMonths = ($sisaD > 0) ? "{$sisaM} BLN {$sisaD} HARI" : "{$sisaM} BLN";
+                    }
                     preg_match('/20\d\d/', $item->product ?? '', $yearMatches);
                     $tahunKend = $item->vehicle_year ?? (!empty($yearMatches[0]) ? $yearMatches[0] : '-');
                 @endphp
@@ -352,12 +362,22 @@
                 </tr>
                 @foreach($force_close as $item)
                 @php
-                    $actualMonths = ($item->start_date && $item->actual_end_rental_date)
-                        ? max(0, (int) round(\Carbon\Carbon::parse($item->start_date)->diffInMonths(\Carbon\Carbon::parse($item->actual_end_rental_date)))) . ' BLN'
-                        : '-';
-                    $sisaMonths = ($item->actual_end_rental_date && $item->end_date)
-                        ? max(0, (int) round(\Carbon\Carbon::parse($item->actual_end_rental_date)->diffInMonths(\Carbon\Carbon::parse($item->end_date)))) . ' BLN'
-                        : '-';
+                    $actualMonths = '-';
+                    if ($item->start_date && $item->actual_end_rental_date) {
+                        $diffAct = \Carbon\Carbon::parse($item->start_date)->diff(\Carbon\Carbon::parse($item->actual_end_rental_date)->addDay());
+                        $actM = $diffAct->y * 12 + $diffAct->m;
+                        $actD = $diffAct->d;
+                        if ($actD >= 28) { $actM++; $actD = 0; }
+                        $actualMonths = ($actD > 0) ? "{$actM} BLN {$actD} HARI" : "{$actM} BLN";
+                    }
+                    $sisaMonths = '-';
+                    if ($item->actual_end_rental_date && $item->end_date) {
+                        $diffSisa = \Carbon\Carbon::parse($item->actual_end_rental_date)->diff(\Carbon\Carbon::parse($item->end_date));
+                        $sisaM = $diffSisa->y * 12 + $diffSisa->m;
+                        $sisaD = $diffSisa->d;
+                        if ($sisaD >= 28) { $sisaM++; $sisaD = 0; }
+                        $sisaMonths = ($sisaD > 0) ? "{$sisaM} BLN {$sisaD} HARI" : "{$sisaM} BLN";
+                    }
                     preg_match('/20\d\d/', $item->product ?? '', $yearMatches);
                     $tahunKend = $item->vehicle_year ?? (!empty($yearMatches[0]) ? $yearMatches[0] : '-');
                 @endphp
