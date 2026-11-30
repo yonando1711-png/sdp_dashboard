@@ -4012,7 +4012,8 @@ class OdooService
     public function fetchAccountingSubscriptionMaster(int $year, bool $forceFull = false, bool $incremental = false, ?callable $onProgress = null): array
     {
         $cacheKey = "accounting_subscription_master_{$year}";
-        $cached = \Illuminate\Support\Facades\Cache::get($cacheKey);
+        $cached = \Illuminate\Support\Facades\Cache::store('file')->get($cacheKey)
+            ?? \Illuminate\Support\Facades\Cache::get($cacheKey);
 
         if (!$forceFull && !$incremental && !empty($cached) && !empty($cached['orders'])) {
             return $cached;
@@ -4023,8 +4024,8 @@ class OdooService
         }
 
         // Full batched sync (500 data per request to guarantee zero timeouts)
-        set_time_limit(300);
-        ini_set('memory_limit', '512M');
+        set_time_limit(600);
+        ini_set('memory_limit', '2048M');
 
         if ($onProgress) {
             $onProgress('init', 5, 0, 0, 'Connecting to Odoo and querying contracts...');
@@ -4241,6 +4242,10 @@ class OdooService
             }
         }
 
+        // Free intermediate arrays before caching
+        unset($batch, $allPartnerIds, $zeroOrderIds, $regularOrders, $filteredRegularOrders);
+        gc_collect_cycles();
+
         if ($onProgress) {
             $onProgress('caching', 98, count($orders), $periodCount, "Compiling and storing master dataset in cache...");
         }
@@ -4253,12 +4258,12 @@ class OdooService
             'periods' => $periodsByOrder,
             'partners' => $partners,
             'order_rates' => $orderRates,
-            'regular_orders' => $filteredRegularOrders,
-            'sync_message' => "Full sync complete: " . count($orders) . " active contracts, {$periodCount} periods, and " . count($filteredRegularOrders) . " regular rentals synced for {$year}.",
+            'regular_orders' => $filteredRegularOrders ?? [],
+            'sync_message' => "Full sync complete: " . count($orders) . " active contracts, {$periodCount} periods, and " . count($filteredRegularOrders ?? []) . " regular rentals synced for {$year}.",
             'cached_at' => now()->toDateTimeString(),
         ];
 
-        \Illuminate\Support\Facades\Cache::forever($cacheKey, $masterData);
+        \Illuminate\Support\Facades\Cache::store('file')->forever($cacheKey, $masterData);
 
         if ($onProgress) {
             $onProgress('completed', 100, count($orders), $periodCount, "Full sync complete: " . count($orders) . " active contracts and {$periodCount} periods synced for {$year}.");
@@ -4331,7 +4336,7 @@ class OdooService
         if (empty($affectedOrderIds)) {
             $masterData['sync_message'] = "Data is already up to date (no changes in Odoo since " . \Carbon\Carbon::parse($lastSyncedAt, 'UTC')->diffForHumans() . ").";
             $masterData['last_synced_at'] = $nowUtc;
-            \Illuminate\Support\Facades\Cache::forever("accounting_subscription_master_{$year}", $masterData);
+            \Illuminate\Support\Facades\Cache::store('file')->forever("accounting_subscription_master_{$year}", $masterData);
             if ($onProgress) {
                 $onProgress('completed', 100, 0, 0, "Data is already up to date. No changes found in Odoo.");
             }
@@ -4399,7 +4404,7 @@ class OdooService
         $count = count($affectedOrderIds);
         $masterData['last_synced_at'] = $nowUtc;
         $masterData['sync_message'] = "Fast Sync complete: {$count} " . ($count === 1 ? 'contract' : 'contracts') . " updated from Odoo.";
-        \Illuminate\Support\Facades\Cache::forever("accounting_subscription_master_{$year}", $masterData);
+        \Illuminate\Support\Facades\Cache::store('file')->forever("accounting_subscription_master_{$year}", $masterData);
 
         if ($onProgress) {
             $onProgress('completed', 100, $count, $count, $masterData['sync_message']);
@@ -4888,13 +4893,14 @@ class OdooService
         bool $forceFull = false,
         ?callable $onProgress = null
     ): array {
-        set_time_limit(600);
-        ini_set('memory_limit', '1024M');
+        set_time_limit(900);
+        ini_set('memory_limit', '2048M');
 
         $cacheKey = "uninvoiced_accounting_master_{$year}";
 
         if (!$forceFull) {
-            $cached = \Illuminate\Support\Facades\Cache::get($cacheKey);
+            $cached = \Illuminate\Support\Facades\Cache::store('file')->get($cacheKey)
+                ?? \Illuminate\Support\Facades\Cache::get($cacheKey);
             if (!empty($cached) && !empty($cached['periods'])) {
                 if ($onProgress) {
                     $onProgress('cached', 100, count($cached['periods']), count($cached['periods']), 'Loaded cached master data.');
@@ -5156,6 +5162,10 @@ class OdooService
             } catch (\Throwable $e) {}
         }
 
+        // Free chunk arrays to release memory before serialization
+        unset($solChunks, $invChunks, $partnerChunks, $lotChunks, $contractChunks, $soChunks, $res, $batch);
+        gc_collect_cycles();
+
         if ($onProgress) {
             $onProgress('caching', 95, count($rawPeriods), count($rawPeriods), "Compiling and storing dataset in cache...");
         }
@@ -5175,7 +5185,8 @@ class OdooService
             'cached_at' => now()->toDateTimeString(),
         ];
 
-        \Illuminate\Support\Facades\Cache::forever($cacheKey, $masterData);
+        // Store in high-performance local file cache to prevent MySQL mediumtext size limits & memory bloat
+        \Illuminate\Support\Facades\Cache::store('file')->forever($cacheKey, $masterData);
         \Illuminate\Support\Facades\Cache::put("uninvoiced_last_synced_{$year}", $nowUtc, 86400 * 30);
 
         if ($onProgress) {

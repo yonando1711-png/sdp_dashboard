@@ -148,7 +148,38 @@ class LorListSoService
             Log::warning('Search terminated SOs failed: ' . $e->getMessage());
         }
 
-        // B2. Also fetch SO IDs where Chatter message mentioning ET/termination was created in date range
+        // B1. Modified / Updated active SOs in target date range (captures edits to Source Doc, Dates, Customer, etc.)
+        try {
+            $modifiedIds = $this->odooService->execute('sale.order', 'search', [[
+                ['name', 'like', 'R/'],
+                ['state', 'in', ['sale', 'done']],
+                ['write_date', '>=', $fromUtc],
+                ['write_date', '<=', $toUtc],
+            ]]);
+            $targetSoIds = array_merge($targetSoIds, (array)$modifiedIds);
+        } catch (\Exception $e) {
+            Log::warning('Search modified active SOs failed: ' . $e->getMessage());
+        }
+
+        // B2. Any currently unprinted items in queue (ensures queue items are always refreshed from Odoo on sync)
+        try {
+            $unprintedSoNumbers = LorSmdSoItem::where('is_printed', false)
+                ->where('so_number', 'like', 'R/%')
+                ->pluck('so_number')
+                ->unique()
+                ->values()
+                ->all();
+            if (!empty($unprintedSoNumbers)) {
+                $unprintedOdooIds = $this->odooService->execute('sale.order', 'search', [[
+                    ['name', 'in', $unprintedSoNumbers],
+                ]]);
+                $targetSoIds = array_merge($targetSoIds, (array)$unprintedOdooIds);
+            }
+        } catch (\Exception $e) {
+            Log::warning('Search unprinted SOs from queue failed: ' . $e->getMessage());
+        }
+
+        // B3. Also fetch SO IDs where Chatter message mentioning ET/termination was created in date range
         try {
             $etMessages = $this->odooService->execute('mail.message', 'search_read', [
                 [
@@ -811,6 +842,39 @@ class LorListSoService
                         ],
                     ]);
                     $newCount++;
+                }
+            }
+
+            // If no new/distinct mutation event occurred in date range, but this SO already has UNPRINTED item(s) in the queue:
+            // Refresh the unprinted item(s) with the latest fields from Odoo (Source Document, Customer, Lot, Price, etc.)
+            if (empty($eventsToSave)) {
+                $unprintedItems = LorSmdSoItem::where('so_number', $soName)
+                    ->where('is_printed', false)
+                    ->get();
+
+                foreach ($unprintedItems as $unprintedItem) {
+                    $unprintedItem->update([
+                        'rental_type'     => $rentalType,
+                        'sales_team'      => $teamName ?: $unprintedItem->sales_team,
+                        'salesperson'     => $salesperson ?: $unprintedItem->salesperson,
+                        'customer_code'   => $customerCode,
+                        'customer_name'   => $customerName ?: $unprintedItem->customer_name,
+                        'area'            => $area ?: $unprintedItem->area,
+                        'source_doc'      => $sourceDoc,
+                        'product'         => $productName ?: $unprintedItem->product,
+                        'reserved_lot'    => $reservedLot ?: $unprintedItem->reserved_lot,
+                        'rbo'             => ($rbo !== '-') ? $rbo : $unprintedItem->rbo,
+                        'duration_price'  => $durationPrice ?: $unprintedItem->duration_price,
+                        'total_price'     => $totalPrice ?: $unprintedItem->total_price,
+                        'duration_months' => $durationMonths ?: $unprintedItem->duration_months,
+                        'start_date'      => $startDate ?: $unprintedItem->start_date,
+                        'end_date'        => $endDate ?: $unprintedItem->end_date,
+                        'raw_odoo_data'   => array_merge($unprintedItem->raw_odoo_data ?? [], [
+                            'vehicle_year'    => $vehicleYear,
+                            'odoo_write_date' => $order['write_date'] ?? null,
+                        ]),
+                    ]);
+                    $updatedCount++;
                 }
             }
         }
