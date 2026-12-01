@@ -226,7 +226,7 @@ class SummaryRentedVehicleVehicleSheet implements FromArray, ShouldAutoSize, Wit
         $this->rows[] = ['']; // Blank separator (Row 4)
 
         // Header Row
-        $header = ['Customer', 'Rental ID', 'Nopol', 'Unit / Vehicle', 'Billing Period'];
+        $header = ['Customer', 'Rental ID', 'Nopol', 'Actual Start Rental', 'Actual End Rental', 'Unit / Vehicle', 'Billing Period'];
         foreach ($this->monthKeys as $mKey) {
             $label = $this->monthLabels[$mKey] ?? $mKey;
             $header[] = "{$label} Qty.";
@@ -262,6 +262,8 @@ class SummaryRentedVehicleVehicleSheet implements FromArray, ShouldAutoSize, Wit
                     $custName,
                     $v['so'] ?? '-',
                     $v['nopol'] ?? '-',
+                    $v['actual_start_rental'] ?? '-',
+                    $v['actual_end_rental'] ?? '-',
                     $v['product'] ?? '-',
                     $periodDisplay,
                 ];
@@ -289,7 +291,7 @@ class SummaryRentedVehicleVehicleSheet implements FromArray, ShouldAutoSize, Wit
         }
 
         // Summary Total Row
-        $totalRow = ['Grand Total', '', '', '', ''];
+        $totalRow = ['Grand Total', '', '', '', '', '', ''];
         foreach ($this->monthKeys as $mKey) {
             $totalRow[] = (int) $monthTotals[$mKey]['qty'];
             $totalRow[] = (float) $monthTotals[$mKey]['value'];
@@ -311,7 +313,7 @@ class SummaryRentedVehicleVehicleSheet implements FromArray, ShouldAutoSize, Wit
         return [
             AfterSheet::class => function (AfterSheet $event) {
                 $sheet = $event->sheet->getDelegate();
-                $totalCols = 5 + (count($this->monthKeys) * 2) + 2;
+                $totalCols = 7 + (count($this->monthKeys) * 2) + 2;
                 $lastColLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($totalCols);
 
                 // Title styling
@@ -326,15 +328,19 @@ class SummaryRentedVehicleVehicleSheet implements FromArray, ShouldAutoSize, Wit
                     'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '0F172A']],
                     'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER, 'vertical' => Alignment::VERTICAL_CENTER],
                 ]);
-                $sheet->getStyle("A{$this->headerRow}:D{$this->headerRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
+                $sheet->getStyle("A{$this->headerRow}:C{$this->headerRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
+                $sheet->getStyle("F{$this->headerRow}:G{$this->headerRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
 
                 // Enable AutoFilter for Accountants
                 $sheet->setAutoFilter("A{$this->headerRow}:{$lastColLetter}" . ($this->totalRow - 1));
 
-                // Number formatting for Qty & Value columns (from column 6 to totalCols)
+                // Date alignment for Actual Start Rental & Actual End Rental (columns D:E)
                 $firstRow = $this->firstDataRow;
                 $lastRow = $this->totalRow;
-                for ($col = 6; $col <= $totalCols; $col++) {
+                $sheet->getStyle("D{$firstRow}:E{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+
+                // Number formatting for Qty & Value columns (from column 8 to totalCols)
+                for ($col = 8; $col <= $totalCols; $col++) {
                     $colLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($col);
                     $range = "{$colLetter}{$firstRow}:{$colLetter}{$lastRow}";
                     $sheet->getStyle($range)->getNumberFormat()->setFormatCode('#,##0');

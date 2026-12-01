@@ -4463,6 +4463,19 @@ class OdooService
         $periodChangeCount = 0;
         $priceChangeCount = 0;
 
+        $formatRentalDate = static function ($raw): string {
+            if (empty($raw)) {
+                return '-';
+            }
+            try {
+                return \Carbon\Carbon::parse((string) $raw, 'UTC')
+                    ->setTimezone('Asia/Jakarta')
+                    ->format('d/m/Y');
+            } catch (\Throwable $e) {
+                return '-';
+            }
+        };
+
         foreach ($orders as $soId => $order) {
             $partnerName = $order['partner_id'][1] ?? '';
             if ($excludeOthersLt && (str_contains(strtoupper($partnerName), 'OTHERSLT') || str_contains(strtoupper($partnerName), 'OTHERS LT'))) {
@@ -4670,6 +4683,8 @@ class OdooService
                             $customerReport[$customerKey]['vehicles'][$vKey] = [
                                 'so' => $order['name'],
                                 'nopol' => $lotName,
+                                'actual_start_rental' => $formatRentalDate($start),
+                                'actual_end_rental' => $formatRentalDate($end),
                                 'product' => $productName,
                                 'months' => $vDefaultMonths,
                                 'total_value' => 0,
@@ -4805,6 +4820,8 @@ class OdooService
                             $customerReport[$custKey]['vehicles'][$vKey] = [
                                 'so' => $ro['name'],
                                 'nopol' => 'Regular Rental',
+                                'actual_start_rental' => $formatRentalDate($rStart),
+                                'actual_end_rental' => $formatRentalDate($rEnd),
                                 'product' => 'Short Term Rental',
                                 'months' => $vDefaultMonths,
                                 'total_value' => 0,
