@@ -55,7 +55,7 @@ class SummaryRentedVehicleHierarchicalExport implements FromArray, ShouldAutoSiz
         $this->rows[] = ['']; // Blank separator (Row 4)
 
         // Header Row (Row 5)
-        $header = ['Customer / Vehicle'];
+        $header = ['Customer / Vehicle', 'Actual Start Rental', 'Actual End Rental'];
         foreach ($this->monthKeys as $mKey) {
             $label = $this->monthLabels[$mKey] ?? $mKey;
             $header[] = "{$label} Qty.";
@@ -72,7 +72,11 @@ class SummaryRentedVehicleHierarchicalExport implements FromArray, ShouldAutoSiz
             $cRowIndex = count($this->rows) + 1;
             $this->customerRowIndices[] = $cRowIndex;
 
-            $custRow = [$c['customer_key'] ?? $c['customer_name']];
+            $custRow = [
+                $c['customer_key'] ?? $c['customer_name'],
+                '',
+                '',
+            ];
             foreach ($this->monthKeys as $mKey) {
                 $mInfo = $c['months'][$mKey] ?? ['qty' => 0, 'value' => 0];
                 $custRow[] = (int) $mInfo['qty'];
@@ -92,7 +96,11 @@ class SummaryRentedVehicleHierarchicalExport implements FromArray, ShouldAutoSiz
                 $product = $v['product'] ?? '';
                 $label = "    ↳ {$plate} [{$so}] {$product}";
 
-                $vehRow = [$label];
+                $vehRow = [
+                    $label,
+                    $v['actual_start_rental'] ?? '-',
+                    $v['actual_end_rental'] ?? '-',
+                ];
                 foreach ($this->monthKeys as $mKey) {
                     $mUnit = $v['months'][$mKey] ?? null;
                     if ($mUnit && !empty($mUnit['active'])) {
@@ -111,7 +119,7 @@ class SummaryRentedVehicleHierarchicalExport implements FromArray, ShouldAutoSiz
 
         // Summary Total Row
         $totals = $this->reportData['totals'] ?? [];
-        $totalRow = ['Grand Total'];
+        $totalRow = ['Grand Total', '', ''];
         foreach ($this->monthKeys as $mKey) {
             $mTot = $totals['months'][$mKey] ?? ['qty' => 0, 'value' => 0];
             $totalRow[] = (int) $mTot['qty'];
@@ -134,7 +142,7 @@ class SummaryRentedVehicleHierarchicalExport implements FromArray, ShouldAutoSiz
         return [
             AfterSheet::class => function (AfterSheet $event) {
                 $sheet = $event->sheet->getDelegate();
-                $totalCols = 1 + (count($this->monthKeys) * 2) + 2;
+                $totalCols = 3 + (count($this->monthKeys) * 2) + 2;
                 $lastColLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($totalCols);
 
                 // Enable Excel native row groupings
@@ -191,7 +199,10 @@ class SummaryRentedVehicleHierarchicalExport implements FromArray, ShouldAutoSiz
                 $firstRow = $this->firstDataRow;
                 $lastRow = $this->totalRow;
 
-                for ($col = 2; $col <= $totalCols; $col++) {
+                // Date alignment for Actual Start Rental & Actual End Rental (columns B:C)
+                $sheet->getStyle("B{$firstRow}:C{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+
+                for ($col = 4; $col <= $totalCols; $col++) {
                     $colLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($col);
                     $range = "{$colLetter}{$firstRow}:{$colLetter}{$lastRow}";
 
