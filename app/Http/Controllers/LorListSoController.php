@@ -30,6 +30,7 @@ class LorListSoController extends Controller
 
         $salesManager = $request->input('sales_manager', $request->input('sales_team'));
         $activeTab = $request->input('tab', 'queue');
+        $historySearch = trim((string) $request->input('history_search', ''));
 
         // Fetch unprinted items grouped by the 6 categories (filtered by Sales Manager)
         $grouped = $this->service->getUnprintedGrouped($salesManager, $user);
@@ -37,11 +38,28 @@ class LorListSoController extends Controller
         // Sales Managers list
         $salesManagers = LorListSoService::getSalesManagers();
 
-        // Fetch past print batches for History Tab
-        $batchQuery = LorSmdSoBatch::with('printedBy')->latest('printed_at');
+        // Fetch past print batches for History Tab (including individual SO items for inspection & per-SO reset)
+        $batchQuery = LorSmdSoBatch::with([
+            'printedBy',
+            'items' => fn($q) => $q->orderBy('transaction_type')->orderBy('so_number')->orderBy('id'),
+        ])->latest('printed_at');
         if (!empty($salesManager) && $salesManager !== 'all') {
             $batchQuery->where(function($q) use ($salesManager) {
                 $q->where('sales_team', 'like', $salesManager . '%')->orWhere('sales_team', 'ALL TEAMS');
+            });
+        }
+        if ($historySearch !== '') {
+            $term = "%{$historySearch}%";
+            $batchQuery->where(function($q) use ($term) {
+                $q->where('batch_no', 'like', $term)
+                  ->orWhere('printed_by_name', 'like', $term)
+                  ->orWhereHas('items', function($iq) use ($term) {
+                      $iq->where('so_number', 'like', $term)
+                         ->orWhere('customer_name', 'like', $term)
+                         ->orWhere('reserved_lot', 'like', $term)
+                         ->orWhere('rbo', 'like', $term)
+                         ->orWhere('source_doc', 'like', $term);
+                  });
             });
         }
         $batches = $batchQuery->paginate(15);
@@ -52,6 +70,7 @@ class LorListSoController extends Controller
             'salesManagers'   => $salesManagers,
             'selectedManager' => $salesManager,
             'activeTab'       => $activeTab,
+            'historySearch'   => $historySearch,
             'totalUnprinted'  => $grouped['total_count'],
         ]);
     }
@@ -256,5 +275,54 @@ class LorListSoController extends Controller
             $batchNo,
             $updatedCount
         ));
+    }
+
+    /**
+     * Reset a single SO item from a printed batch back to the unprinted queue
+     * without disturbing the remaining items in that batch.
+     */
+    public function resetItem(Request $request, $batchId, $itemId)
+    {
+        $user = auth()->user();
+        if (!$user->canViewListSo() && !$user->isItAdmin()) {
+            abort(403, 'Anda tidak memiliki wewenang untuk me-reset SO.');
+        }
+
+        $batch = LorSmdSoBatch::findOrFail($batchId);
+        $item = LorSmdSoItem::where('batch_id', $batch->id)->findOrFail($itemId);
+        $soNumber = $item->so_number;
+        $batchNo = $batch->batch_no;
+
+        $item->update([
+            'is_printed' => false,
+            'batch_id'   => null,
+        ]);
+
+        $remainingCount = LorSmdSoItem::where('batch_id', $batch->id)->count();
+        if ($remainingCount <= 0) {
+            if ($batch->pdf_path && Storage::disk('public')->exists($batch->pdf_path)) {
+                Storage::disk('public')->delete($batch->pdf_path);
+            }
+            $batch->delete();
+            $message = sprintf(
+                'SO %s telah dikembalikan ke Antrean Cetak! Batch %s dihapus karena tidak tersisa SO di dalamnya.',
+                $soNumber,
+                $batchNo
+            );
+        } else {
+            $batch->update(['total_so' => $remainingCount]);
+            $message = sprintf(
+                'SO %s berhasil dikembalikan ke Antrean Cetak dari batch %s (tersisa %d SO di batch tersebut).',
+                $soNumber,
+                $batchNo,
+                $remainingCount
+            );
+        }
+
+        return redirect()->route('lor.list-so', array_filter([
+            'tab'            => 'history',
+            'sales_manager'  => $request->input('sales_manager'),
+            'history_search' => $request->input('history_search'),
+        ]))->with('success', $message);
     }
 }

@@ -99,8 +99,8 @@ class LorListSoService
             $soId = $msgToSoId[$mid] ?? null;
             if (!$soId) continue;
             $fieldName = is_array($t['field_id']) ? $t['field_id'][1] : $t['field_id'];
-            $trackingDate = !empty($t['create_date']) 
-                ? Carbon::parse($t['create_date'], 'UTC')->setTimezone('Asia/Jakarta')->format('Y-m-d')
+            $trackingDtObj = !empty($t['create_date'])
+                ? Carbon::parse($t['create_date'], 'UTC')->setTimezone('Asia/Jakarta')
                 : null;
             $soMutations[$soId][] = [
                 'field'     => $fieldName,
@@ -110,7 +110,8 @@ class LorListSoService
                 'new_dt'    => $t['new_value_datetime'] ?? null,
                 'old_float' => $t['old_value_float'] ?? null,
                 'new_float' => $t['new_value_float'] ?? null,
-                'date'      => $trackingDate,
+                'date'      => $trackingDtObj?->format('Y-m-d'),
+                'datetime'  => $trackingDtObj?->format('Y-m-d H:i:s'),
             ];
         }
 
@@ -350,6 +351,7 @@ class LorListSoService
 
         // Batch resolve Chatter messages (mail.message) to accurately detect the date user wrote ET / Amandemen memos
         $etMsgMap = [];
+        $etMsgDatetimeMap = [];
         $targetSoIdsAll = array_filter(array_column($orders, 'id'));
         if (!empty($targetSoIdsAll)) {
             try {
@@ -370,7 +372,9 @@ class LorListSoService
                         if (isset($etMsgMap[$soId])) continue; // Keep the latest matching memo
                         $clean = trim(strip_tags($em['body']));
                         if (preg_match('/(ET|terminate|CL|tgl\.tarik|amandemen|kerusakan|accident)/i', $clean) && stripos($clean, 'Invoice') === false) {
-                            $etMsgMap[$soId] = Carbon::parse($em['date'], 'UTC')->setTimezone('Asia/Jakarta')->format('Y-m-d');
+                            $etDt = Carbon::parse($em['date'], 'UTC')->setTimezone('Asia/Jakarta');
+                            $etMsgMap[$soId] = $etDt->format('Y-m-d');
+                            $etMsgDatetimeMap[$soId] = $etDt->format('Y-m-d H:i:s');
                         }
                     }
                 }
@@ -552,45 +556,61 @@ class LorListSoService
             $chatterCustomerSwitch = null;
 
             foreach ($mutations as $m) {
+                $mDt = $m['datetime'] ?? null;
                 // Customer mutation (Switch Customer in same SO)
                 if (stripos($m['field'], 'Customer') !== false && !empty($m['old_char']) && !empty($m['new_char'])) {
-                    $chatterCustomerSwitch = [
-                        'old_customer' => $m['old_char'],
-                        'new_customer' => $m['new_char'],
-                        'date'         => $m['date'],
-                    ];
+                    if (!$chatterCustomerSwitch || ($mDt && $mDt >= ($chatterCustomerSwitch['datetime'] ?? ''))) {
+                        $chatterCustomerSwitch = [
+                            'old_customer' => $m['old_char'],
+                            'new_customer' => $m['new_char'],
+                            'date'         => $m['date'],
+                            'datetime'     => $mDt,
+                        ];
+                    }
                 }
 
                 // Return date extend
                 if ((stripos($m['field'], 'Rental Return Date') !== false || stripos($m['field'], 'Return Date') !== false) && !empty($m['new_dt'])) {
-                    $chatterExtend = [
-                        'old_end' => !empty($m['old_dt']) ? $this->parseOdooDate($m['old_dt']) : null,
-                        'new_end' => $this->parseOdooDate($m['new_dt']),
-                        'date'    => $m['date'],
-                    ];
+                    if (!$chatterExtend || ($mDt && $mDt >= ($chatterExtend['datetime'] ?? ''))) {
+                        $chatterExtend = [
+                            'old_end'  => !empty($m['old_dt']) ? $this->parseOdooDate($m['old_dt']) : null,
+                            'new_end'  => $this->parseOdooDate($m['new_dt']),
+                            'date'     => $m['date'],
+                            'datetime' => $mDt,
+                        ];
+                    }
                 }
 
                 // Untaxed Amount tracking (Detects price changes in order lines)
                 if (stripos($m['field'], 'Untaxed Amount') !== false && !empty($m['old_float']) && !empty($m['new_float'])) {
-                    $chatterPrice = [
-                        'old_untaxed' => (float)$m['old_float'],
-                        'new_untaxed' => (float)$m['new_float'],
-                        'date'        => $m['date'],
-                    ];
+                    if (!$chatterPrice || ($mDt && $mDt >= ($chatterPrice['datetime'] ?? ''))) {
+                        $chatterPrice = [
+                            'old_untaxed' => (float)$m['old_float'],
+                            'new_untaxed' => (float)$m['new_float'],
+                            'date'        => $m['date'],
+                            'datetime'    => $mDt,
+                        ];
+                    }
                 }
 
                 // Termination / Cancel
                 if (stripos($m['field'], 'is_terminate') !== false || ($m['new_char'] === 'Cancelled' || $m['new_char'] === 'cancel')) {
-                    $chatterTerminate = [
-                        'date' => $m['date'],
-                    ];
+                    if (!$chatterTerminate || ($mDt && $mDt >= ($chatterTerminate['datetime'] ?? ''))) {
+                        $chatterTerminate = [
+                            'date'     => $m['date'],
+                            'datetime' => $mDt,
+                        ];
+                    }
                 }
                 // Status confirmation
                 if ((stripos($m['field'], 'Status') !== false || stripos($m['field'], 'state') !== false) 
                     && in_array(strtolower((string)$m['new_char']), ['sales order', 'sale', 'done', 'reserved'])) {
-                    $chatterConfirmed = [
-                        'date' => $m['date'],
-                    ];
+                    if (!$chatterConfirmed || ($mDt && $mDt >= ($chatterConfirmed['datetime'] ?? ''))) {
+                        $chatterConfirmed = [
+                            'date'     => $m['date'],
+                            'datetime' => $mDt,
+                        ];
+                    }
                 }
             }
 
@@ -602,9 +622,13 @@ class LorListSoService
             $isForceCloseFlag = !empty($order['is_force_close']);
             $isExtendedFlag = !empty($order['is_extended']);
 
-            $updateDate = !empty($order['write_date']) 
-                ? Carbon::parse($order['write_date'])->setTimezone('Asia/Jakarta')->format('Y-m-d') 
-                : $orderDate;
+            $odooDateOrderDt = !empty($order['date_order'])
+                ? Carbon::parse($order['date_order'], 'UTC')->setTimezone('Asia/Jakarta')->format('Y-m-d H:i:s')
+                : null;
+            $odooWriteDt = !empty($order['write_date'])
+                ? Carbon::parse($order['write_date'], 'UTC')->setTimezone('Asia/Jakarta')->format('Y-m-d H:i:s')
+                : null;
+            $updateDate = $odooWriteDt ? substr($odooWriteDt, 0, 10) : $orderDate;
 
             // Collect all matching events for target date independently
             $eventsToSave = [];
@@ -615,6 +639,7 @@ class LorListSoService
                 $eventsToSave[] = [
                     'transaction_type'       => 'SWITCH_CUSTOMER',
                     'order_date'             => $chatterCustomerSwitch['date'] ?? $updateDate,
+                    'event_datetime'         => $chatterCustomerSwitch['datetime'] ?? $odooWriteDt,
                     'start_date'             => $startDate,
                     'end_date'               => $endDate,
                     'previous_end_date'      => null,
@@ -631,6 +656,7 @@ class LorListSoService
                 $eventsToSave[] = [
                     'transaction_type'       => 'SWITCH_CUSTOMER',
                     'order_date'             => (is_array($chatterConfirmed) ? $chatterConfirmed['date'] : null) ?? $orderDate,
+                    'event_datetime'         => (is_array($chatterConfirmed) ? ($chatterConfirmed['datetime'] ?? null) : null) ?? $odooDateOrderDt,
                     'start_date'             => $startDate,
                     'end_date'               => $endDate,
                     'previous_end_date'      => null,
@@ -659,6 +685,9 @@ class LorListSoService
                 $termDate = $etMsgMap[$order['id']]
                     ?? (is_array($chatterTerminate) ? $chatterTerminate['date'] : null)
                     ?? $updateDate;
+                $termDatetime = $etMsgDatetimeMap[$order['id']]
+                    ?? (is_array($chatterTerminate) ? ($chatterTerminate['datetime'] ?? null) : null)
+                    ?? $odooWriteDt;
 
                 // Ensure the termination event actually occurred within the selected date range
                 if ($termDate >= $dateFrom && $termDate <= $dateTo) {
@@ -666,6 +695,7 @@ class LorListSoService
                     $eventsToSave[] = [
                         'transaction_type'       => $transType,
                         'order_date'             => $termDate,
+                        'event_datetime'         => $termDatetime,
                         'start_date'             => $startDate,
                         'end_date'               => $endDate,
                         'previous_end_date'      => null,
@@ -701,6 +731,7 @@ class LorListSoService
                     $eventsToSave[] = [
                         'transaction_type'       => 'EXTEND_UPDATE_PRICE',
                         'order_date'             => $chatterExtend['date'] ?? $chatterPrice['date'] ?? $updateDate,
+                        'event_datetime'         => $chatterExtend['datetime'] ?? $chatterPrice['datetime'] ?? $odooWriteDt,
                         'start_date'             => $startDate,
                         'end_date'               => $chatterExtend['new_end'] ?? $endDate,
                         'previous_end_date'      => $chatterExtend['old_end'] ?? $this->parseOdooDate($order['initial_end_date']) ?? null,
@@ -718,6 +749,7 @@ class LorListSoService
                     $eventsToSave[] = [
                         'transaction_type'       => 'EXTEND',
                         'order_date'             => $chatterExtend['date'] ?? $updateDate,
+                        'event_datetime'         => $chatterExtend['datetime'] ?? $odooWriteDt,
                         'start_date'             => $startDate,
                         'end_date'               => $chatterExtend['new_end'] ?? $endDate,
                         'previous_end_date'      => $chatterExtend['old_end'] ?? $this->parseOdooDate($order['initial_end_date']) ?? null,
@@ -736,6 +768,7 @@ class LorListSoService
                 $eventsToSave[] = [
                     'transaction_type'       => 'EXTEND',
                     'order_date'             => $chatterExtend['date'] ?? $updateDate,
+                    'event_datetime'         => $chatterExtend['datetime'] ?? $odooWriteDt,
                     'start_date'             => $startDate,
                     'end_date'               => $chatterExtend['new_end'] ?? $endDate,
                     'previous_end_date'      => $chatterExtend['old_end'] ?? $this->parseOdooDate($order['initial_end_date']) ?? null,
@@ -757,6 +790,7 @@ class LorListSoService
                 $eventsToSave[] = [
                     'transaction_type'       => 'UPDATE_PRICE',
                     'order_date'             => $chatterPrice['date'] ?? $updateDate,
+                    'event_datetime'         => $chatterPrice['datetime'] ?? $odooWriteDt,
                     'start_date'             => $startDate,
                     'end_date'               => $endDate,
                     'previous_end_date'      => null,
@@ -775,6 +809,7 @@ class LorListSoService
                 $eventsToSave[] = [
                     'transaction_type'       => 'RESERVED',
                     'order_date'             => (is_array($chatterConfirmed) ? $chatterConfirmed['date'] : null) ?? $orderDate,
+                    'event_datetime'         => (is_array($chatterConfirmed) ? ($chatterConfirmed['datetime'] ?? null) : null) ?? $odooDateOrderDt,
                     'start_date'             => $startDate,
                     'end_date'               => $endDate,
                     'previous_end_date'      => null,
@@ -791,21 +826,14 @@ class LorListSoService
             foreach ($eventsToSave as $event) {
                 $transType = $event['transaction_type'];
 
-                // Check if an unprinted record for this exact SO and mutation values already exists
+                // Check for an unprinted record first; otherwise compare against the latest printed record
                 $existingQuery = LorSmdSoItem::where('so_number', $soName)
                                             ->where('transaction_type', $transType);
 
-                // Find unprinted record for this SO and transaction type to update with latest Odoo data
-                $unprinted = (clone $existingQuery)->where('is_printed', false)->latest()->first();
-                $existing = $unprinted ?: $existingQuery->latest()->first();
+                $unprinted = (clone $existingQuery)->where('is_printed', false)->latest('id')->first();
 
-                if ($existing) {
-                    if ($existing->is_printed) {
-                        // This exact mutation was already printed in a prior batch, do not duplicate
-                        continue;
-                    }
-
-                    $existing->update([
+                if ($unprinted) {
+                    $unprinted->update([
                         'rental_type'            => $rentalType,
                         'transaction_type'       => $transType,
                         'sales_team'             => $teamName,
@@ -816,27 +844,35 @@ class LorListSoService
                         'order_date'             => $event['order_date'] ?? $orderDate,
                         'start_date'             => $event['start_date'],
                         'end_date'               => $event['end_date'],
-                        'previous_end_date'      => $event['previous_end_date'] ?? $existing->previous_end_date,
-                        'actual_end_rental_date' => $event['actual_end_rental_date'] ?? $existing->actual_end_rental_date,
+                        'previous_end_date'      => $event['previous_end_date'] ?? $unprinted->previous_end_date,
+                        'actual_end_rental_date' => $event['actual_end_rental_date'] ?? $unprinted->actual_end_rental_date,
                         'product'                => $productName,
                         'reserved_lot'           => $reservedLot,
                         'duration_price'         => $event['duration_price'],
                         'previous_duration_price'=> $event['previous_duration_price'],
                         'total_price'            => $totalPrice,
-                        'previous_so'            => $event['previous_so'] ?? $prevSoFromOdoo ?? $existing->previous_so,
-                        'previous_customer'      => $event['previous_customer'] ?? $prevCustFromOdoo ?? $existing->previous_customer,
-                        'previous_end_date_cust' => $event['previous_end_date_cust'] ?? $existing->previous_end_date_cust,
+                        'previous_so'            => $event['previous_so'] ?? $prevSoFromOdoo ?? $unprinted->previous_so,
+                        'previous_customer'      => $event['previous_customer'] ?? $prevCustFromOdoo ?? $unprinted->previous_customer,
+                        'previous_end_date_cust' => $event['previous_end_date_cust'] ?? $unprinted->previous_end_date_cust,
                         'area'                   => $area,
-                        'rbo'                    => ($rbo !== '-') ? $rbo : $existing->rbo,
+                        'rbo'                    => ($rbo !== '-') ? $rbo : $unprinted->rbo,
                         'source_doc'             => $sourceDoc,
-                        'raw_odoo_data'          => array_merge($existing->raw_odoo_data ?? [], [
+                        'raw_odoo_data'          => array_merge($unprinted->raw_odoo_data ?? [], [
                             'vehicle_year' => $event['vehicle_year'] ?? $vehicleYear,
                         ]),
                     ]);
                     $updatedCount++;
-                } else {
-                    // Create a distinct new mutation row with its own timestamp
-                    LorSmdSoItem::create([
+                    continue;
+                }
+
+                $printed = (clone $existingQuery)->with('batch')->where('is_printed', true)->latest('id')->first();
+                if ($printed && !$this->shouldRequeuePrintedItem($printed, $event, $odooWriteDt, $reservedLot, $rbo)) {
+                    // Already printed with no newer confirmation or core mutation
+                    continue;
+                }
+
+                // Create a distinct new unprinted row (first time or post-print re-confirmation/update)
+                LorSmdSoItem::create([
                         'so_number'              => $soName,
                         'rental_type'            => $rentalType,
                         'transaction_type'       => $transType,
@@ -865,12 +901,11 @@ class LorListSoService
                         'tags'                   => $salesperson,
                         'source_doc'             => $sourceDoc,
                         'is_printed'             => false,
-                        'raw_odoo_data'          => [
-                            'vehicle_year' => $event['vehicle_year'] ?? $vehicleYear,
-                        ],
-                    ]);
-                    $newCount++;
-                }
+                    'raw_odoo_data'          => [
+                        'vehicle_year' => $event['vehicle_year'] ?? $vehicleYear,
+                    ],
+                ]);
+                $newCount++;
             }
 
             // If no new/distinct mutation event occurred in date range, but this SO already has UNPRINTED item(s) in the queue:
@@ -1254,6 +1289,74 @@ class LorListSoService
             'filename'        => $duplicateCount > 0 ? sprintf('%s_DUPLIKAT_%d.pdf', $batch->batch_no, $duplicateCount) : sprintf('%s.pdf', $batch->batch_no),
             'duplicate_count' => $duplicateCount,
         ];
+    }
+
+    /**
+     * Determine whether an already-printed SO event should re-enter the unprinted queue
+     * because a newer confirmation/mutation or core contract change happened after printing.
+     */
+    protected function shouldRequeuePrintedItem(
+        LorSmdSoItem $printed,
+        array $event,
+        ?string $odooWriteDt,
+        ?string $reservedLot,
+        string $rbo
+    ): bool {
+        $printedAt = $printed->batch?->printed_at ?? $printed->updated_at;
+        if (!$printedAt) {
+            return false;
+        }
+
+        $eventDt = $event['event_datetime'] ?? null;
+        if ($eventDt && Carbon::parse($eventDt)->gt($printedAt)) {
+            return true;
+        }
+
+        if (!$odooWriteDt || Carbon::parse($odooWriteDt)->lte($printedAt)) {
+            return false;
+        }
+
+        $newOrderDate = $event['order_date'] ?? null;
+        $oldOrderDate = $printed->order_date?->format('Y-m-d');
+        if ($newOrderDate && $newOrderDate !== $oldOrderDate) {
+            return true;
+        }
+
+        $newStart = $event['start_date'] ?? null;
+        $oldStart = $printed->start_date?->format('Y-m-d');
+        if ($newStart && $newStart !== $oldStart) {
+            return true;
+        }
+
+        $newEnd = $event['end_date'] ?? null;
+        $oldEnd = $printed->end_date?->format('Y-m-d');
+        if ($newEnd && $newEnd !== $oldEnd) {
+            return true;
+        }
+
+        $newLot = trim((string)($reservedLot ?? ''));
+        $oldLot = trim((string)($printed->reserved_lot ?? ''));
+        if ($newLot !== '' && $newLot !== $oldLot) {
+            return true;
+        }
+
+        $newRbo = trim((string)($event['rbo'] ?? $rbo));
+        $oldRbo = trim((string)($printed->rbo ?: '-'));
+        if ($newRbo !== $oldRbo) {
+            return true;
+        }
+
+        if (abs((float)($event['duration_price'] ?? 0) - (float)($printed->duration_price ?? 0)) > 0.01) {
+            return true;
+        }
+
+        $newActualEnd = $event['actual_end_rental_date'] ?? null;
+        $oldActualEnd = $printed->actual_end_rental_date?->format('Y-m-d');
+        if ($newActualEnd && $newActualEnd !== $oldActualEnd) {
+            return true;
+        }
+
+        return false;
     }
 
     /**

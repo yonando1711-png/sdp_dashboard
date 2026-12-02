@@ -636,12 +636,36 @@
     {{-- TAB 2: PRINT HISTORY & LOGS --}}
     <div x-show="activeTab === 'history'" class="space-y-4">
         <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
-            <div class="px-5 py-3.5 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
+            <div class="px-5 py-3.5 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div>
                     <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">Arsip &amp; Riwayat Cetak Resmi (Print Logs)</h2>
-                    <p class="text-[11px] text-slate-500 mt-0.5">Semua dokumen batch yang sudah dicetak. Cetak ulang otomatis bertanda DUPLIKAT.</p>
+                    <p class="text-[11px] text-slate-500 mt-0.5">Klik baris SO untuk melihat detail per batch atau mengembalikan 1 SO tertentu ke Antrean Cetak tanpa mereset seluruh batch.</p>
                 </div>
-                <span class="text-xs text-slate-400">Total: <strong>{{ $batches->total() }}</strong> Dokumen Batch</span>
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <form method="GET" action="{{ route('lor.list-so') }}" class="flex items-center gap-2">
+                        <input type="hidden" name="tab" value="history">
+                        @if(!empty($selectedManager))
+                            <input type="hidden" name="sales_manager" value="{{ $selectedManager }}">
+                        @endif
+                        <div class="relative">
+                            <input type="text" name="history_search" value="{{ $historySearch ?? '' }}"
+                                   placeholder="Cari No SO, Customer, Nopol, Batch..."
+                                   class="w-60 sm:w-72 pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                            <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                        </div>
+                        <button type="submit"
+                                class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors">
+                            Cari
+                        </button>
+                        @if(!empty($historySearch))
+                            <a href="{{ route('lor.list-so', array_filter(['tab' => 'history', 'sales_manager' => $selectedManager])) }}"
+                               class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 transition-colors">
+                                Reset Filter
+                            </a>
+                        @endif
+                    </form>
+                    <span class="text-xs text-slate-400">Total: <strong>{{ $batches->total() }}</strong> Batch</span>
+                </div>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
@@ -660,7 +684,12 @@
                         @forelse($batches as $batch)
                         <tr class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
                             <td class="py-3 px-4 font-mono font-bold text-indigo-600 dark:text-indigo-400">
-                                {{ $batch->batch_no }}
+                                <button type="button" @click="toggleHistoryBatch({{ $batch->id }})" class="inline-flex items-center gap-1.5 hover:underline text-left">
+                                    <svg class="w-3.5 h-3.5 text-slate-400 transition-transform duration-150"
+                                         :class="isHistoryBatchExpanded({{ $batch->id }}) ? 'rotate-90 text-indigo-500' : ''"
+                                         fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>
+                                    <span>{{ $batch->batch_no }}</span>
+                                </button>
                             </td>
                             <td class="py-3 px-4 font-semibold text-slate-700 dark:text-slate-300">
                                 {{ $batch->sales_team ?? 'ALL TEAMS' }}
@@ -672,9 +701,12 @@
                                 {{ $batch->printed_by_name ?? ($batch->printedBy->name ?? '-') }}
                             </td>
                             <td class="py-3 px-4 text-center">
-                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
-                                    {{ $batch->total_so }} SO
-                                </span>
+                                <button type="button" @click="toggleHistoryBatch({{ $batch->id }})"
+                                        class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950 hover:bg-indigo-100 dark:hover:bg-indigo-900 text-indigo-600 dark:text-indigo-400 transition-colors"
+                                        title="Klik untuk lihat daftar SO dalam batch ini">
+                                    <span>{{ $batch->items->count() }} SO</span>
+                                    <span class="text-[9px] opacity-75" x-text="isHistoryBatchExpanded({{ $batch->id }}) ? '▲' : '▼'"></span>
+                                </button>
                             </td>
                             <td class="py-3 px-4 text-center">
                                 @if(($batch->print_count ?? 1) > 1)
@@ -702,7 +734,7 @@
                                     <button type="button"
                                             @click="openResetModal('{{ $batch->batch_no }}', {{ $batch->total_so }}, '{{ route('lor.list-so.batch.reset', $batch->id) }}')"
                                             class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 font-semibold text-xs transition-colors"
-                                            title="Reset Batch ke Antrean Cetak">
+                                            title="Reset seluruh batch ke Antrean Cetak">
                                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
                                         <span>Reset Batch</span>
                                     </button>
@@ -710,10 +742,78 @@
                                 </div>
                             </td>
                         </tr>
+                        {{-- Expandable list of individual SOs inside this batch --}}
+                        <tr x-show="isHistoryBatchExpanded({{ $batch->id }})" x-cloak class="bg-slate-50/90 dark:bg-slate-950/60">
+                            <td colspan="7" class="p-3 pl-8 pr-5">
+                                <div class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                                    <table class="w-full text-left text-[11px]">
+                                        <thead class="bg-slate-100/80 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 uppercase text-[10px]">
+                                            <tr>
+                                                <th class="py-2 px-3 w-8 text-center">No</th>
+                                                <th class="py-2 px-3">No SO</th>
+                                                <th class="py-2 px-3">Jenis Transaksi</th>
+                                                <th class="py-2 px-3">Customer</th>
+                                                <th class="py-2 px-3 text-center">Order Date</th>
+                                                <th class="py-2 px-3 text-center">Reserved Lot</th>
+                                                <th class="py-2 px-3 text-center">RBO</th>
+                                                <th class="py-2 px-3 text-right">Aksi</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                                            @forelse($batch->items as $bItem)
+                                            @php
+                                                $isItemMatch = !empty($historySearch) && (
+                                                    stripos((string)$bItem->so_number, $historySearch) !== false ||
+                                                    stripos((string)$bItem->customer_name, $historySearch) !== false ||
+                                                    stripos((string)$bItem->reserved_lot, $historySearch) !== false ||
+                                                    stripos((string)$bItem->rbo, $historySearch) !== false ||
+                                                    stripos((string)$bItem->source_doc, $historySearch) !== false
+                                                );
+                                            @endphp
+                                            <tr class="{{ $isItemMatch ? 'bg-amber-50/90 dark:bg-amber-950/30' : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40' }}">
+                                                <td class="py-2 px-3 text-center text-slate-400">{{ $loop->iteration }}</td>
+                                                <td class="py-2 px-3 font-mono font-bold text-indigo-600 dark:text-indigo-400">{{ $bItem->so_number }}</td>
+                                                <td class="py-2 px-3">
+                                                    <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                                        {{ $bItem->transaction_type }}
+                                                    </span>
+                                                </td>
+                                                <td class="py-2 px-3 font-medium text-slate-700 dark:text-slate-200">{{ $bItem->customer_name }}</td>
+                                                <td class="py-2 px-3 text-center text-slate-500">{{ $bItem->order_date ? $bItem->order_date->format('d/m/Y') : '-' }}</td>
+                                                <td class="py-2 px-3 text-center font-mono text-slate-600 dark:text-slate-300">{{ $bItem->reserved_lot ?? '-' }}</td>
+                                                <td class="py-2 px-3 text-center font-mono font-semibold text-amber-600 dark:text-amber-400">{{ $bItem->rbo ?? '-' }}</td>
+                                                <td class="py-2 px-3 text-right">
+                                                    @if(auth()->user()->canViewListSo() || auth()->user()->isItAdmin())
+                                                    <button type="button"
+                                                            @click="openResetItemModal({
+                                                                soNumber: @js($bItem->so_number),
+                                                                customerName: @js($bItem->customer_name),
+                                                                transType: @js($bItem->transaction_type),
+                                                                batchNo: @js($batch->batch_no),
+                                                                actionUrl: @js(route('lor.list-so.batch.item.reset', ['batchId' => $batch->id, 'itemId' => $bItem->id]))
+                                                            })"
+                                                            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-semibold text-[10px] transition-colors"
+                                                            title="Kembalikan hanya SO ini ke Antrean Cetak">
+                                                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"></path></svg>
+                                                        <span>Reset SO</span>
+                                                    </button>
+                                                    @endif
+                                                </td>
+                                            </tr>
+                                            @empty
+                                            <tr>
+                                                <td colspan="8" class="py-3 text-center text-slate-400">Tidak ada item SO pada batch ini.</td>
+                                            </tr>
+                                            @endforelse
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </td>
+                        </tr>
                         @empty
                         <tr>
                             <td colspan="7" class="py-8 text-center text-slate-400">
-                                Belum ada riwayat cetak batch.
+                                {{ !empty($historySearch) ? 'Tidak ditemukan batch atau SO yang cocok dengan pencarian "' . $historySearch . '".' : 'Belum ada riwayat cetak batch.' }}
                             </td>
                         </tr>
                         @endforelse
@@ -723,7 +823,7 @@
 
             @if($batches->hasPages())
             <div class="p-4 border-t border-slate-200/80 dark:border-slate-800">
-                {{ $batches->appends(['tab' => 'history', 'sales_manager' => $selectedManager])->links() }}
+                {{ $batches->appends(['tab' => 'history', 'sales_manager' => $selectedManager, 'history_search' => $historySearch ?? ''])->links() }}
             </div>
             @endif
         </div>
@@ -908,6 +1008,51 @@
         </div>
     </div>
 
+    {{-- ======================================================== --}}
+    {{-- SINGLE SO RESET CONFIRMATION MODAL                       --}}
+    {{-- ======================================================== --}}
+    <div x-show="showResetItemModal" x-cloak
+         class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm transition-opacity"
+         @keydown.escape.window="showResetItemModal = false">
+
+        <div class="bg-white dark:bg-slate-900 w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 flex flex-col gap-4"
+             @click.away="showResetItemModal = false">
+
+            <div class="flex items-start gap-3.5">
+                <div class="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-950 flex items-center justify-center text-amber-600 dark:text-amber-400 flex-shrink-0">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"></path></svg>
+                </div>
+                <div>
+                    <h3 class="text-base font-bold text-slate-800 dark:text-slate-100">Kembalikan 1 SO ke Antrean</h3>
+                    <p class="text-xs text-slate-500 font-mono mt-0.5"><span x-text="resetItemSoNumber"></span> &bull; <span x-text="resetItemTransType"></span></p>
+                </div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-900/40 text-xs text-slate-700 dark:text-slate-200 space-y-1.5">
+                <p>Customer: <strong x-text="resetItemCustomer"></strong></p>
+                <p>Dari Batch: <strong class="font-mono" x-text="resetItemBatchNo"></strong></p>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+                    Hanya <strong>1 SO ini</strong> yang akan dikembalikan ke Antrean Cetak (Unprinted) agar bisa di-sync ulang atau dicetak lagi. SO lain di dalam batch tersebut tidak akan terpengaruh.
+                </p>
+            </div>
+
+            <form method="POST" :action="resetItemActionUrl" class="flex items-center justify-end gap-3 pt-1">
+                @csrf
+                <input type="hidden" name="sales_manager" value="{{ $selectedManager }}">
+                <input type="hidden" name="history_search" value="{{ $historySearch ?? '' }}">
+                <button type="button" @click="showResetItemModal = false"
+                        class="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-colors">
+                    Batal
+                </button>
+                <button type="submit"
+                        class="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-md shadow-amber-500/20 transition-all">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"></path></svg>
+                    <span>Ya, Kembalikan SO Ini</span>
+                </button>
+            </form>
+        </div>
+    </div>
+
 </div>
 
 <script>
@@ -916,6 +1061,13 @@ function listSoApp() {
         @foreach($grouped['all_items'] as $it)
             {{ $it->id }},
         @endforeach
+    ];
+    const initialExpandedHistoryBatches = [
+        @if(!empty($historySearch))
+            @foreach($batches as $b)
+                {{ $b->id }},
+            @endforeach
+        @endif
     ];
 
     return {
@@ -931,6 +1083,7 @@ function listSoApp() {
         previewUrl: '',
         selectedItems: [...initialIds],
         allItemIds: [...initialIds],
+        expandedHistoryBatches: [...initialExpandedHistoryBatches],
 
         // Batch History Preview
         showBatchPreviewModal: false,
@@ -947,6 +1100,36 @@ function listSoApp() {
         resetBatchTotalSo: 0,
         resetBatchActionUrl: '',
         resetConfirmed: false,
+
+        // Single SO Reset Modal
+        showResetItemModal: false,
+        resetItemSoNumber: '',
+        resetItemCustomer: '',
+        resetItemTransType: '',
+        resetItemBatchNo: '',
+        resetItemActionUrl: '',
+
+        toggleHistoryBatch(batchId) {
+            const idx = this.expandedHistoryBatches.indexOf(batchId);
+            if (idx > -1) {
+                this.expandedHistoryBatches.splice(idx, 1);
+            } else {
+                this.expandedHistoryBatches.push(batchId);
+            }
+        },
+
+        isHistoryBatchExpanded(batchId) {
+            return this.expandedHistoryBatches.includes(batchId);
+        },
+
+        openResetItemModal({ soNumber, customerName, transType, batchNo, actionUrl }) {
+            this.resetItemSoNumber = soNumber;
+            this.resetItemCustomer = customerName;
+            this.resetItemTransType = transType;
+            this.resetItemBatchNo = batchNo;
+            this.resetItemActionUrl = actionUrl;
+            this.showResetItemModal = true;
+        },
 
         openBatchPreview(previewUrl, batchNo, batchId, totalSo, resetUrl, downloadUrl) {
             this.batchPreviewUrl = previewUrl + '?t=' + Date.now();

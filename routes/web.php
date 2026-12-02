@@ -75,6 +75,7 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/lor/smd/list-so/batch/{id}/download', [LorListSoController::class, 'downloadBatchPdf'])->middleware(CheckMenuPermission::class . ':list-so')->name('lor.list-so.batch.download');
     Route::get('/lor/smd/list-so/batch/{id}/preview', [LorListSoController::class, 'previewBatch'])->middleware(CheckMenuPermission::class . ':list-so')->name('lor.list-so.batch.preview');
     Route::post('/lor/smd/list-so/batch/{id}/reset', [LorListSoController::class, 'resetBatch'])->middleware(CheckMenuPermission::class . ':list-so')->name('lor.list-so.batch.reset');
+    Route::post('/lor/smd/list-so/batch/{batchId}/item/{itemId}/reset', [LorListSoController::class, 'resetItem'])->middleware(CheckMenuPermission::class . ':list-so')->name('lor.list-so.batch.item.reset');
 
     // LoR Routes (Protected by Menu Permission & Secondary Password)
     Route::middleware([CheckMenuPermission::class . ':lor'])->group(function () {
