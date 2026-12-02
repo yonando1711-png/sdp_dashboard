@@ -217,7 +217,7 @@ class LorListSoService
             'user_id', 'team_id', 'rental_type', 'rental_status',
             'actual_start_rental', 'actual_end_rental', 'rental_start_date',
             'rental_return_date', 'initial_end_date', 'is_terminate', 'is_force_close', 'is_extended', 'is_tender',
-            'order_line', 'amount_total', 'origin', 'write_date',
+            'is_switch_customer', 'order_line', 'amount_total', 'origin', 'write_date',
             'previous_so_id', 'previous_customer_id'
         ];
 
@@ -489,8 +489,9 @@ class LorListSoService
             // Order Date & Source Document
             $orderDate = !empty($order['date_order']) ? $this->parseOdooDate($order['date_order']) : null;
             $sourceDoc = !empty($order['origin']) ? $order['origin'] : ($order['client_order_ref'] ?? null);
-            $prevSoFromOdoo = is_array($order['previous_so_id'] ?? null) ? $order['previous_so_id'][1] : ($order['previous_so_id'] ?? null);
-            $prevCustFromOdoo = is_array($order['previous_customer_id'] ?? null) ? $order['previous_customer_id'][1] : ($order['previous_customer_id'] ?? null);
+            $prevSoFromOdoo = is_array($order['previous_so_id'] ?? null) ? ($order['previous_so_id'][1] ?? null) : null;
+            $prevSoIdFromOdoo = is_array($order['previous_so_id'] ?? null) ? ($order['previous_so_id'][0] ?? null) : null;
+            $prevCustFromOdoo = is_array($order['previous_customer_id'] ?? null) ? ($order['previous_customer_id'][1] ?? null) : null;
 
             // Effective Start Date (Converted from UTC to Asia/Jakarta)
             $startDate = !empty($order['actual_start_rental']) 
@@ -621,6 +622,7 @@ class LorListSoService
             $isTerminateFlag = !empty($order['is_terminate']);
             $isForceCloseFlag = !empty($order['is_force_close']);
             $isExtendedFlag = !empty($order['is_extended']);
+            $isSwitchCustomerFlag = !empty($order['is_switch_customer']);
 
             $odooDateOrderDt = !empty($order['date_order'])
                 ? Carbon::parse($order['date_order'], 'UTC')->setTimezone('Asia/Jakarta')->format('Y-m-d H:i:s')
@@ -635,7 +637,14 @@ class LorListSoService
 
             // 1. SWITCH CUSTOMER:
             // Case A: Customer chatter mutation occurred on target date (Edit on same SO)
+            $emittedSwitchCustomer = false;
             if (!empty($chatterCustomerSwitch)) {
+                $emittedSwitchCustomer = true;
+                $prevEndDateCust = null;
+                if ($prevSoIdFromOdoo) {
+                    $prevInfo = $this->findPreviousSwitchedOrder($order, $reservedLotId, $prevSoIdFromOdoo);
+                    $prevEndDateCust = $prevInfo['previous_end_date_cust'] ?? null;
+                }
                 $eventsToSave[] = [
                     'transaction_type'       => 'SWITCH_CUSTOMER',
                     'order_date'             => $chatterCustomerSwitch['date'] ?? $updateDate,
@@ -648,11 +657,13 @@ class LorListSoService
                     'actual_end_rental_date' => null,
                     'previous_so'            => $prevSoFromOdoo,
                     'previous_customer'      => $chatterCustomerSwitch['old_customer'],
-                    'previous_end_date_cust' => null,
+                    'previous_end_date_cust' => $prevEndDateCust,
                     'rbo'                    => $rbo,
                 ];
-            } elseif ($isConfirmedInRange && !empty($prevCustFromOdoo) && $prevCustFromOdoo !== $customerName) {
-                // Case B: Newly confirmed SO on target date with different previous customer
+            } elseif ($isConfirmedInRange && ($isSwitchCustomerFlag || (!empty($prevCustFromOdoo) && $prevCustFromOdoo !== $customerName))) {
+                // Case B/C: Newly confirmed SO that is a Switch Customer (explicit previous_customer_id OR Odoo is_switch_customer flag)
+                $emittedSwitchCustomer = true;
+                $prevInfo = $this->findPreviousSwitchedOrder($order, $reservedLotId, $prevSoIdFromOdoo);
                 $eventsToSave[] = [
                     'transaction_type'       => 'SWITCH_CUSTOMER',
                     'order_date'             => (is_array($chatterConfirmed) ? $chatterConfirmed['date'] : null) ?? $orderDate,
@@ -663,9 +674,9 @@ class LorListSoService
                     'duration_price'         => $durationPrice,
                     'previous_duration_price'=> null,
                     'actual_end_rental_date' => null,
-                    'previous_so'            => $prevSoFromOdoo,
-                    'previous_customer'      => $prevCustFromOdoo,
-                    'previous_end_date_cust' => null,
+                    'previous_so'            => $prevSoFromOdoo ?? ($prevInfo['previous_so'] ?? null),
+                    'previous_customer'      => $prevCustFromOdoo ?? ($prevInfo['previous_customer'] ?? null),
+                    'previous_end_date_cust' => $prevInfo['previous_end_date_cust'] ?? null,
                     'rbo'                    => $rbo,
                 ];
             }
@@ -805,7 +816,7 @@ class LorListSoService
             }
 
             // 4. RESERVED (Subscription or Reguler):
-            if ($isConfirmedInRange && !$isTerminateFlag && !$isForceCloseFlag) {
+            if ($isConfirmedInRange && !$isTerminateFlag && !$isForceCloseFlag && !$emittedSwitchCustomer) {
                 $eventsToSave[] = [
                     'transaction_type'       => 'RESERVED',
                     'order_date'             => (is_array($chatterConfirmed) ? $chatterConfirmed['date'] : null) ?? $orderDate,
@@ -821,6 +832,12 @@ class LorListSoService
                     'previous_end_date_cust' => null,
                     'rbo'                    => $rbo,
                 ];
+            } elseif ($emittedSwitchCustomer) {
+                // Move out of RESERVED if this newly confirmed SO belongs in Switch Customer
+                LorSmdSoItem::where('so_number', $soName)
+                    ->where('transaction_type', 'RESERVED')
+                    ->where('is_printed', false)
+                    ->delete();
             }
 
             foreach ($eventsToSave as $event) {
@@ -1357,6 +1374,116 @@ class LorListSoService
         }
 
         return false;
+    }
+
+    /**
+     * Resolve the superseded SO, previous customer, and previous customer end date
+     * for a Two-SO Switch Customer flow using explicit previous_so_id or shared reserved/picked-up lot.
+     */
+    protected function findPreviousSwitchedOrder(array $order, ?int $reservedLotId, ?int $prevSoIdFromOdoo): ?array
+    {
+        try {
+            $orderFields = [
+                'id', 'name', 'partner_id', 'state',
+                'actual_start_rental', 'actual_end_rental',
+                'rental_start_date', 'rental_return_date',
+                'is_switch_customer', 'date_order',
+            ];
+
+            if ($prevSoIdFromOdoo) {
+                $direct = $this->odooService->execute('sale.order', 'read', [[$prevSoIdFromOdoo], $orderFields]);
+                if (!empty($direct[0])) {
+                    $prev = $direct[0];
+                    $endRaw = $prev['actual_end_rental'] ?: ($prev['rental_return_date'] ?? null);
+                    return [
+                        'previous_so'            => $prev['name'] ?? null,
+                        'previous_customer'      => is_array($prev['partner_id'] ?? null) ? ($prev['partner_id'][1] ?? null) : null,
+                        'previous_end_date_cust' => $this->parseOdooDate($endRaw),
+                    ];
+                }
+            }
+
+            if (!$reservedLotId) {
+                return null;
+            }
+
+            $lines = $this->odooService->execute('sale.order.line', 'search_read', [
+                [
+                    ['order_id', '!=', $order['id']],
+                    '|',
+                    ['reserved_lot_ids', 'in', [$reservedLotId]],
+                    ['pickedup_lot_ids', 'in', [$reservedLotId]],
+                ]
+            ], ['fields' => ['order_id']]);
+
+            $candIds = [];
+            foreach ($lines as $l) {
+                if (!empty($l['order_id'][0])) {
+                    $candIds[] = (int)$l['order_id'][0];
+                }
+            }
+            $candIds = array_values(array_unique($candIds));
+            if (empty($candIds)) {
+                return null;
+            }
+
+            $candidates = $this->odooService->execute('sale.order', 'read', [$candIds, $orderFields]);
+            $currPartnerId = is_array($order['partner_id'] ?? null) ? ($order['partner_id'][0] ?? null) : null;
+            $currStart = $this->parseOdooDate($order['actual_start_rental'] ?: ($order['rental_start_date'] ?? null));
+
+            $scored = [];
+            foreach ($candidates as $cand) {
+                if (!in_array($cand['state'] ?? '', ['sale', 'done'])) {
+                    continue;
+                }
+                $candStart = $this->parseOdooDate($cand['actual_start_rental'] ?: ($cand['rental_start_date'] ?? null));
+                $isEarlier = ($candStart && $currStart && $candStart < $currStart) || (($cand['id'] ?? 0) < ($order['id'] ?? 0));
+                if (!$isEarlier) {
+                    continue;
+                }
+
+                $score = 0;
+                if (!empty($cand['is_switch_customer'])) {
+                    $score += 10;
+                }
+                $candPartnerId = is_array($cand['partner_id'] ?? null) ? ($cand['partner_id'][0] ?? null) : null;
+                if ($candPartnerId && $currPartnerId && $candPartnerId !== $currPartnerId) {
+                    $score += 5;
+                }
+
+                $endRaw = $cand['actual_end_rental'] ?: ($cand['rental_return_date'] ?? null);
+                $endYmd = $this->parseOdooDate($endRaw) ?? '0000-00-00';
+
+                $scored[] = [
+                    'score' => $score,
+                    'end'   => $endYmd,
+                    'id'    => (int)($cand['id'] ?? 0),
+                    'order' => $cand,
+                ];
+            }
+
+            if (empty($scored)) {
+                return null;
+            }
+
+            usort($scored, function ($a, $b) {
+                return ($b['score'] <=> $a['score'])
+                    ?: strcmp($b['end'], $a['end'])
+                    ?: ($b['id'] <=> $a['id']);
+            });
+
+            $best = $scored[0]['order'];
+            $endRaw = $best['actual_end_rental'] ?: ($best['rental_return_date'] ?? null);
+
+            return [
+                'previous_so'            => $best['name'] ?? null,
+                'previous_customer'      => is_array($best['partner_id'] ?? null) ? ($best['partner_id'][1] ?? null) : null,
+                'previous_end_date_cust' => $this->parseOdooDate($endRaw),
+            ];
+        } catch (\Exception $e) {
+            Log::warning('findPreviousSwitchedOrder failed for ' . ($order['name'] ?? '') . ': ' . $e->getMessage());
+            return null;
+        }
     }
 
     /**
