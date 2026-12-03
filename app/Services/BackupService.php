@@ -217,10 +217,18 @@ class BackupService
      */
     protected function createMysqlPdoDump(string $connectionName, array $config, string $targetGzPath): void
     {
+        $pdo = null;
+        $gz = null;
+        $originalBuffered = true;
+
         try {
             $pdo = DB::connection($connectionName)->getPdo();
+            try {
+                $originalBuffered = (bool) $pdo->getAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY);
+            } catch (\Throwable $ignored) {
+                $originalBuffered = true;
+            }
             $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-            $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, false);
 
             $gz = gzopen($targetGzPath, 'wb4');
             if (!$gz) {
@@ -237,45 +245,57 @@ class BackupService
             gzwrite($gz, "SET SQL_MODE=\"NO_AUTO_VALUE_ON_ZERO\";\n");
             gzwrite($gz, "SET NAMES utf8mb4;\n\n");
 
-            // Fetch list of tables
+            // Fetch list of tables (buffered so cursor closes cleanly before loop)
+            $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, true);
             $tablesStmt = $pdo->query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'");
             $tables = $tablesStmt->fetchAll(PDO::FETCH_COLUMN);
+            $tablesStmt->closeCursor();
+            $tablesStmt = null;
 
             foreach ($tables as $table) {
-                // Table schema
+                // Table schema (buffered)
+                $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, true);
                 $createStmt = $pdo->query("SHOW CREATE TABLE `{$table}`");
                 $createRow = $createStmt->fetch(PDO::FETCH_NUM);
+                $createStmt->closeCursor();
+                $createStmt = null;
                 $createSql = $createRow[1] ?? '';
 
                 gzwrite($gz, "-- Table structure for table `{$table}`\n");
                 gzwrite($gz, "DROP TABLE IF EXISTS `{$table}`;\n");
                 gzwrite($gz, $createSql . ";\n\n");
 
-                // Table rows dump (chunked streaming to save memory)
+                // Table rows dump (unbuffered streaming to save memory on large tables)
                 gzwrite($gz, "-- Dumping data for table `{$table}`\n");
+                $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, false);
                 $rowsStmt = $pdo->query("SELECT * FROM `{$table}`");
-                
-                $batch = [];
-                $batchSize = 200;
 
-                while ($row = $rowsStmt->fetch(PDO::FETCH_NUM)) {
-                    $escapedValues = array_map(function ($val) use ($pdo) {
-                        if ($val === null) {
-                            return 'NULL';
+                try {
+                    $batch = [];
+                    $batchSize = 200;
+
+                    while ($row = $rowsStmt->fetch(PDO::FETCH_NUM)) {
+                        $escapedValues = array_map(function ($val) use ($pdo) {
+                            if ($val === null) {
+                                return 'NULL';
+                            }
+                            return $pdo->quote($val);
+                        }, $row);
+
+                        $batch[] = '(' . implode(', ', $escapedValues) . ')';
+
+                        if (count($batch) >= $batchSize) {
+                            gzwrite($gz, "INSERT INTO `{$table}` VALUES \n" . implode(",\n", $batch) . ";\n");
+                            $batch = [];
                         }
-                        return $pdo->quote($val);
-                    }, $row);
-
-                    $batch[] = '(' . implode(', ', $escapedValues) . ')';
-
-                    if (count($batch) >= $batchSize) {
-                        gzwrite($gz, "INSERT INTO `{$table}` VALUES \n" . implode(",\n", $batch) . ";\n");
-                        $batch = [];
                     }
-                }
 
-                if (!empty($batch)) {
-                    gzwrite($gz, "INSERT INTO `{$table}` VALUES \n" . implode(",\n", $batch) . ";\n");
+                    if (!empty($batch)) {
+                        gzwrite($gz, "INSERT INTO `{$table}` VALUES \n" . implode(",\n", $batch) . ";\n");
+                    }
+                } finally {
+                    $rowsStmt->closeCursor();
+                    $rowsStmt = null;
                 }
 
                 gzwrite($gz, "\n");
@@ -283,12 +303,27 @@ class BackupService
 
             gzwrite($gz, "SET FOREIGN_KEY_CHECKS=1;\n");
             gzclose($gz);
+            $gz = null;
         } catch (\Throwable $e) {
+            if (is_resource($gz)) {
+                gzclose($gz);
+                $gz = null;
+            }
             if (file_exists($targetGzPath)) {
                 @unlink($targetGzPath);
             }
             Log::error('BackupService (MySQL PDO Dump) failed: ' . $e->getMessage());
             throw $e;
+        } finally {
+            if (is_resource($gz)) {
+                gzclose($gz);
+            }
+            if ($pdo) {
+                try {
+                    $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, $originalBuffered);
+                } catch (\Throwable $ignored) {
+                }
+            }
         }
     }
 

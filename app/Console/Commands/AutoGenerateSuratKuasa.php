@@ -77,6 +77,7 @@ class AutoGenerateSuratKuasa extends Command
                     if ($existing) {
                         $existing->surat_kuasa_tracked = true;
                         if (!empty($rec['odoo_lot_id'])) $existing->odoo_lot_id = $rec['odoo_lot_id'];
+                        if (!empty($rec['product'])) $existing->product = $rec['product'];
                         if (!empty($rec['vehicle_category'])) $existing->vehicle_category = $rec['vehicle_category'];
                         if (!empty($rec['color'])) $existing->color = $rec['color'];
                         // Tier 2: populate numbers immediately if Odoo has them and local DB is empty
@@ -133,6 +134,7 @@ class AutoGenerateSuratKuasa extends Command
                         $row = $odooData[$item->odoo_lot_id] ?? null;
                         if ($row) {
                             if (!empty($row['lot_number']))         $item->lot_number = $row['lot_number'];
+                            if (!empty($row['product']))            $item->product = $row['product'];
                             if (!empty($row['internal_reference'])) $item->internal_reference = $row['internal_reference'];
                             if (!empty($row['engine_number']))      $item->engine_number = $row['engine_number'];
                             if (!empty($row['year']))               $item->year = $row['year'];
