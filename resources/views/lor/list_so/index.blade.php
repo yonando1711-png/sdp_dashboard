@@ -86,7 +86,7 @@
     </template>
 
     {{-- TABS NAVIGATION & QUICK ACTIONS --}}
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-1">
+    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-2 lg:pb-1">
         <div class="flex items-center gap-2">
             <button type="button" @click="switchTab('queue')"
                 class="px-4 py-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2"
@@ -110,17 +110,32 @@
             </button>
         </div>
 
-        {{-- Selection Helper Buttons in Queue Tab --}}
-        <div x-show="activeTab === 'queue' && totalUnprinted > 0" class="flex items-center gap-2 text-xs">
-            <span class="text-slate-400 text-[11px]">Terpilih: <strong class="text-indigo-600 dark:text-indigo-400" x-text="selectedItems.length"></strong> dari {{ $totalUnprinted }} SO</span>
-            <span class="text-slate-300 dark:text-slate-700">|</span>
-            <button type="button" @click="toggleSelectAll(true)" class="text-[11px] font-semibold text-indigo-600 hover:underline">
-                Pilih Semua
-            </button>
-            <span class="text-slate-300 dark:text-slate-700">|</span>
-            <button type="button" @click="toggleSelectAll(false)" class="text-[11px] font-semibold text-slate-500 hover:text-slate-700">
-                Kosongkan
-            </button>
+        {{-- Search & Selection Helper Buttons in Queue Tab --}}
+        <div x-show="activeTab === 'queue' && totalUnprinted > 0" class="flex flex-wrap items-center gap-3 text-xs">
+            <div class="relative">
+                <input type="text" x-model="queueSearch"
+                       placeholder="Cari No SO, Customer, Nopol..."
+                       class="w-60 sm:w-72 pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                <button type="button" x-show="queueSearch.length > 0" @click="queueSearch = ''" title="Reset pencarian"
+                        class="absolute right-2 top-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-sm leading-none">&times;</button>
+            </div>
+            <div class="flex items-center gap-2">
+                <span class="text-slate-400 text-[11px]">
+                    Terpilih: <strong class="text-indigo-600 dark:text-indigo-400" x-text="selectedItems.length"></strong> dari {{ $totalUnprinted }} SO
+                    <template x-if="queueSearch.trim().length > 0">
+                        <span class="text-indigo-500 dark:text-indigo-400 font-semibold">(<span x-text="countVisibleIn(allItemIds)"></span> tampil)</span>
+                    </template>
+                </span>
+                <span class="text-slate-300 dark:text-slate-700">|</span>
+                <button type="button" @click="toggleSelectAll(true)" class="text-[11px] font-semibold text-indigo-600 hover:underline">
+                    <span x-text="queueSearch.trim().length > 0 ? 'Pilih Hasil' : 'Pilih Semua'"></span>
+                </button>
+                <span class="text-slate-300 dark:text-slate-700">|</span>
+                <button type="button" @click="toggleSelectAll(false)" class="text-[11px] font-semibold text-slate-500 hover:text-slate-700">
+                    Kosongkan
+                </button>
+            </div>
         </div>
     </div>
 
@@ -144,10 +159,26 @@
         </div>
         @else
 
+        {{-- Empty Search Notice --}}
+        <div x-show="queueSearch.trim().length > 0 && countVisibleIn(allItemIds) === 0" x-cloak
+             class="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-10 text-center">
+            <div class="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 mx-auto flex items-center justify-center mb-3">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+            </div>
+            <h3 class="text-sm font-bold text-slate-800 dark:text-slate-100">SO tidak ditemukan di antrean</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Tidak ada baris yang cocok dengan kata kunci <strong class="text-slate-700 dark:text-slate-200" x-text="queueSearch"></strong>.
+            </p>
+            <button type="button" @click="queueSearch = ''"
+                    class="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Reset Pencarian
+            </button>
+        </div>
+
         {{-- 1. SO CONFIRM SUBSCRIPTION --}}
         @if($grouped['reserved_subscription']->isNotEmpty())
         @php $subIds = $grouped['reserved_subscription']->pluck('id')->toArray(); @endphp
-        <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
+        <div x-show="countVisibleIn({{ json_encode($subIds) }}) > 0" class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
             <div class="px-5 py-3.5 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
                 <div class="flex items-center gap-2.5">
                     <input type="checkbox"
@@ -157,7 +188,8 @@
                     <span class="w-2.5 h-2.5 rounded-full bg-indigo-500"></span>
                     <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">1. SO Confirm Subscription</h2>
                 </div>
-                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400"
+                      x-text="queueSearch.trim().length > 0 ? countVisibleIn({{ json_encode($subIds) }}) + ' / {{ $grouped['reserved_subscription']->count() }} SO' : '{{ $grouped['reserved_subscription']->count() }} SO'">
                     {{ $grouped['reserved_subscription']->count() }} SO
                 </span>
             </div>
@@ -180,7 +212,7 @@
                     </thead>
                     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
                         @foreach($grouped['reserved_subscription'] as $item)
-                        <tr class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-indigo-50/30 dark:bg-indigo-950/20' : ''">
+                        <tr x-show="matchesSearch({{ $item->id }})" class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-indigo-50/30 dark:bg-indigo-950/20' : ''">
                             <td class="py-2.5 px-3 text-center">
                                 <input type="checkbox" :value="{{ $item->id }}" x-model="selectedItems"
                                     class="w-4 h-4 text-indigo-600 rounded border-slate-300 dark:border-slate-700 focus:ring-indigo-500">
@@ -206,7 +238,7 @@
         {{-- 2. SO CONFIRM REGULER --}}
         @if($grouped['reserved_reguler']->isNotEmpty())
         @php $regIds = $grouped['reserved_reguler']->pluck('id')->toArray(); @endphp
-        <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
+        <div x-show="countVisibleIn({{ json_encode($regIds) }}) > 0" class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
             <div class="px-5 py-3.5 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
                 <div class="flex items-center gap-2.5">
                     <input type="checkbox"
@@ -216,7 +248,8 @@
                     <span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span>
                     <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">2. SO Confirm Reguler</h2>
                 </div>
-                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-400">
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-400"
+                      x-text="queueSearch.trim().length > 0 ? countVisibleIn({{ json_encode($regIds) }}) + ' / {{ $grouped['reserved_reguler']->count() }} SO' : '{{ $grouped['reserved_reguler']->count() }} SO'">
                     {{ $grouped['reserved_reguler']->count() }} SO
                 </span>
             </div>
@@ -237,7 +270,7 @@
                     </thead>
                     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
                         @foreach($grouped['reserved_reguler'] as $item)
-                        <tr class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-blue-50/30 dark:bg-blue-950/20' : ''">
+                        <tr x-show="matchesSearch({{ $item->id }})" class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-blue-50/30 dark:bg-blue-950/20' : ''">
                             <td class="py-2.5 px-3 text-center">
                                 <input type="checkbox" :value="{{ $item->id }}" x-model="selectedItems"
                                     class="w-4 h-4 text-blue-600 rounded border-slate-300 dark:border-slate-700 focus:ring-blue-500">
@@ -261,7 +294,7 @@
         {{-- 3. TERMINATE & FORCE CLOSED --}}
         @if(!empty($grouped['terminate_and_force_close']) && $grouped['terminate_and_force_close']->isNotEmpty())
         @php $termIds = $grouped['terminate_and_force_close']->pluck('id')->toArray(); @endphp
-        <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
+        <div x-show="countVisibleIn({{ json_encode($termIds) }}) > 0" class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
             <div class="px-5 py-3.5 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
                 <div class="flex items-center gap-2.5">
                     <input type="checkbox"
@@ -271,7 +304,8 @@
                     <span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
                     <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">3. Terminate &amp; Force Closed</h2>
                 </div>
-                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-400">
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-400"
+                      x-text="queueSearch.trim().length > 0 ? countVisibleIn({{ json_encode($termIds) }}) + ' / {{ $grouped['terminate_and_force_close']->count() }} SO' : '{{ $grouped['terminate_and_force_close']->count() }} SO'">
                     {{ $grouped['terminate_and_force_close']->count() }} SO
                 </span>
             </div>
@@ -297,8 +331,10 @@
                     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
                         {{-- SUB-HEADER A: TERMINATE --}}
                         @if($grouped['terminate']->isNotEmpty())
-                        <tr class="bg-rose-50/70 dark:bg-rose-950/40 border-y border-rose-200 dark:border-rose-900 font-bold text-rose-800 dark:text-rose-300">
-                            <td colspan="13" class="py-2 px-3 text-[11px] tracking-wide">
+                        @php $termOnlyIds = $grouped['terminate']->pluck('id')->toArray(); @endphp
+                        <tr x-show="countVisibleIn({{ json_encode($termOnlyIds) }}) > 0" class="bg-rose-50/70 dark:bg-rose-950/40 border-y border-rose-200 dark:border-rose-900 font-bold text-rose-800 dark:text-rose-300">
+                            <td colspan="13" class="py-2 px-3 text-[11px] tracking-wide"
+                                x-text="queueSearch.trim().length > 0 ? '▶ TERMINATE (' + countVisibleIn({{ json_encode($termOnlyIds) }}) + ' / {{ $grouped['terminate']->count() }} SO)' : '▶ TERMINATE ({{ $grouped['terminate']->count() }} SO)'">
                                 ▶ TERMINATE ({{ $grouped['terminate']->count() }} SO)
                             </td>
                         </tr>
@@ -323,7 +359,7 @@
                             preg_match('/20\d\d/', $item->product ?? '', $yearMatches);
                             $tahunKend = $item->vehicle_year ?? (!empty($yearMatches[0]) ? $yearMatches[0] : '-');
                         @endphp
-                        <tr class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-rose-50/30 dark:bg-rose-950/20' : ''">
+                        <tr x-show="matchesSearch({{ $item->id }})" class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-rose-50/30 dark:bg-rose-950/20' : ''">
                             <td class="py-2.5 px-3 text-center">
                                 <input type="checkbox" :value="{{ $item->id }}" x-model="selectedItems"
                                     class="w-4 h-4 text-rose-600 rounded border-slate-300 dark:border-slate-700 focus:ring-rose-500">
@@ -350,8 +386,10 @@
 
                         {{-- SUB-HEADER B: FORCE CLOSED --}}
                         @if($grouped['force_close']->isNotEmpty())
-                        <tr class="bg-amber-50/70 dark:bg-amber-950/40 border-y border-amber-200 dark:border-amber-900 font-bold text-amber-800 dark:text-amber-300">
-                            <td colspan="13" class="py-2 px-3 text-[11px] tracking-wide">
+                        @php $fcOnlyIds = $grouped['force_close']->pluck('id')->toArray(); @endphp
+                        <tr x-show="countVisibleIn({{ json_encode($fcOnlyIds) }}) > 0" class="bg-amber-50/70 dark:bg-amber-950/40 border-y border-amber-200 dark:border-amber-900 font-bold text-amber-800 dark:text-amber-300">
+                            <td colspan="13" class="py-2 px-3 text-[11px] tracking-wide"
+                                x-text="queueSearch.trim().length > 0 ? '▶ FORCE CLOSED (' + countVisibleIn({{ json_encode($fcOnlyIds) }}) + ' / {{ $grouped['force_close']->count() }} SO)' : '▶ FORCE CLOSED ({{ $grouped['force_close']->count() }} SO)'">
                                 ▶ FORCE CLOSED ({{ $grouped['force_close']->count() }} SO)
                             </td>
                         </tr>
@@ -376,7 +414,7 @@
                             preg_match('/20\d\d/', $item->product ?? '', $yearMatches);
                             $tahunKend = $item->vehicle_year ?? (!empty($yearMatches[0]) ? $yearMatches[0] : '-');
                         @endphp
-                        <tr class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-amber-50/30 dark:bg-amber-950/20' : ''">
+                        <tr x-show="matchesSearch({{ $item->id }})" class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-amber-50/30 dark:bg-amber-950/20' : ''">
                             <td class="py-2.5 px-3 text-center">
                                 <input type="checkbox" :value="{{ $item->id }}" x-model="selectedItems"
                                     class="w-4 h-4 text-amber-600 rounded border-slate-300 dark:border-slate-700 focus:ring-amber-500">
@@ -409,7 +447,7 @@
         {{-- 4. EXTEND & UPDATE PRICE --}}
         @if(!empty($grouped['extend_and_update_price']) && $grouped['extend_and_update_price']->isNotEmpty())
         @php $extPriceIds = $grouped['extend_and_update_price']->pluck('id')->toArray(); @endphp
-        <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
+        <div x-show="countVisibleIn({{ json_encode($extPriceIds) }}) > 0" class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
             <div class="px-5 py-3.5 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
                 <div class="flex items-center gap-2.5">
                     <input type="checkbox"
@@ -419,7 +457,8 @@
                     <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
                     <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">4. Extend &amp; Update Price</h2>
                 </div>
-                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400">
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400"
+                      x-text="queueSearch.trim().length > 0 ? countVisibleIn({{ json_encode($extPriceIds) }}) + ' / {{ $grouped['extend_and_update_price']->count() }} SO' : '{{ $grouped['extend_and_update_price']->count() }} SO'">
                     {{ $grouped['extend_and_update_price']->count() }} SO
                 </span>
             </div>
@@ -443,13 +482,15 @@
                     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
                         {{-- SUB-HEADER A: EXTEND ONLY --}}
                         @if($grouped['extend_only']->isNotEmpty())
-                        <tr class="bg-emerald-50/70 dark:bg-emerald-950/40 border-y border-emerald-200 dark:border-emerald-900 font-bold text-emerald-800 dark:text-emerald-300">
-                            <td colspan="11" class="py-2 px-3 text-[11px] tracking-wide">
+                        @php $extOnlyIds = $grouped['extend_only']->pluck('id')->toArray(); @endphp
+                        <tr x-show="countVisibleIn({{ json_encode($extOnlyIds) }}) > 0" class="bg-emerald-50/70 dark:bg-emerald-950/40 border-y border-emerald-200 dark:border-emerald-900 font-bold text-emerald-800 dark:text-emerald-300">
+                            <td colspan="11" class="py-2 px-3 text-[11px] tracking-wide"
+                                x-text="queueSearch.trim().length > 0 ? '▶ EXTEND ONLY (Perpanjangan Saja) (' + countVisibleIn({{ json_encode($extOnlyIds) }}) + ' / {{ $grouped['extend_only']->count() }} SO)' : '▶ EXTEND ONLY (Perpanjangan Saja) ({{ $grouped['extend_only']->count() }} SO)'">
                                 ▶ EXTEND ONLY (Perpanjangan Saja) ({{ $grouped['extend_only']->count() }} SO)
                             </td>
                         </tr>
                         @foreach($grouped['extend_only'] as $item)
-                        <tr class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-emerald-50/30 dark:bg-emerald-950/20' : ''">
+                        <tr x-show="matchesSearch({{ $item->id }})" class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-emerald-50/30 dark:bg-emerald-950/20' : ''">
                             <td class="py-2.5 px-3 text-center">
                                 <input type="checkbox" :value="{{ $item->id }}" x-model="selectedItems"
                                     class="w-4 h-4 text-emerald-600 rounded border-slate-300 dark:border-slate-700 focus:ring-emerald-500">
@@ -484,13 +525,15 @@
 
                         {{-- SUB-HEADER B: UPDATE PRICE ONLY --}}
                         @if($grouped['update_price_only']->isNotEmpty())
-                        <tr class="bg-sky-50/70 dark:bg-sky-950/40 border-y border-sky-200 dark:border-sky-900 font-bold text-sky-800 dark:text-sky-300">
-                            <td colspan="11" class="py-2 px-3 text-[11px] tracking-wide">
+                        @php $updOnlyIds = $grouped['update_price_only']->pluck('id')->toArray(); @endphp
+                        <tr x-show="countVisibleIn({{ json_encode($updOnlyIds) }}) > 0" class="bg-sky-50/70 dark:bg-sky-950/40 border-y border-sky-200 dark:border-sky-900 font-bold text-sky-800 dark:text-sky-300">
+                            <td colspan="11" class="py-2 px-3 text-[11px] tracking-wide"
+                                x-text="queueSearch.trim().length > 0 ? '▶ UPDATE PRICE ONLY (Perubahan Harga Saja) (' + countVisibleIn({{ json_encode($updOnlyIds) }}) + ' / {{ $grouped['update_price_only']->count() }} SO)' : '▶ UPDATE PRICE ONLY (Perubahan Harga Saja) ({{ $grouped['update_price_only']->count() }} SO)'">
                                 ▶ UPDATE PRICE ONLY (Perubahan Harga Saja) ({{ $grouped['update_price_only']->count() }} SO)
                             </td>
                         </tr>
                         @foreach($grouped['update_price_only'] as $item)
-                        <tr class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-sky-50/30 dark:bg-sky-950/20' : ''">
+                        <tr x-show="matchesSearch({{ $item->id }})" class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-sky-50/30 dark:bg-sky-950/20' : ''">
                             <td class="py-2.5 px-3 text-center">
                                 <input type="checkbox" :value="{{ $item->id }}" x-model="selectedItems"
                                     class="w-4 h-4 text-sky-600 rounded border-slate-300 dark:border-slate-700 focus:ring-sky-500">
@@ -525,13 +568,15 @@
 
                         {{-- SUB-HEADER C: EXTEND & UPDATE PRICE --}}
                         @if($grouped['extend_and_update_both']->isNotEmpty())
-                        <tr class="bg-teal-50/70 dark:bg-teal-950/40 border-y border-teal-200 dark:border-teal-900 font-bold text-teal-800 dark:text-teal-300">
-                            <td colspan="11" class="py-2 px-3 text-[11px] tracking-wide">
+                        @php $extBothIds = $grouped['extend_and_update_both']->pluck('id')->toArray(); @endphp
+                        <tr x-show="countVisibleIn({{ json_encode($extBothIds) }}) > 0" class="bg-teal-50/70 dark:bg-teal-950/40 border-y border-teal-200 dark:border-teal-900 font-bold text-teal-800 dark:text-teal-300">
+                            <td colspan="11" class="py-2 px-3 text-[11px] tracking-wide"
+                                x-text="queueSearch.trim().length > 0 ? '▶ EXTEND & UPDATE PRICE (Perpanjangan & Perubahan Harga) (' + countVisibleIn({{ json_encode($extBothIds) }}) + ' / {{ $grouped['extend_and_update_both']->count() }} SO)' : '▶ EXTEND & UPDATE PRICE (Perpanjangan & Perubahan Harga) ({{ $grouped['extend_and_update_both']->count() }} SO)'">
                                 ▶ EXTEND &amp; UPDATE PRICE (Perpanjangan &amp; Perubahan Harga) ({{ $grouped['extend_and_update_both']->count() }} SO)
                             </td>
                         </tr>
                         @foreach($grouped['extend_and_update_both'] as $item)
-                        <tr class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-teal-50/30 dark:bg-teal-950/20' : ''">
+                        <tr x-show="matchesSearch({{ $item->id }})" class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-teal-50/30 dark:bg-teal-950/20' : ''">
                             <td class="py-2.5 px-3 text-center">
                                 <input type="checkbox" :value="{{ $item->id }}" x-model="selectedItems"
                                     class="w-4 h-4 text-teal-600 rounded border-slate-300 dark:border-slate-700 focus:ring-teal-500">
@@ -572,7 +617,7 @@
         {{-- 5. SWITCH CUSTOMER --}}
         @if($grouped['switch_customer']->isNotEmpty())
         @php $switchIds = $grouped['switch_customer']->pluck('id')->toArray(); @endphp
-        <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
+        <div x-show="countVisibleIn({{ json_encode($switchIds) }}) > 0" class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
             <div class="px-5 py-3.5 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
                 <div class="flex items-center gap-2.5">
                     <input type="checkbox"
@@ -582,7 +627,8 @@
                     <span class="w-2.5 h-2.5 rounded-full bg-purple-500"></span>
                     <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">5. Switch Customer</h2>
                 </div>
-                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-purple-100 dark:bg-purple-950 text-purple-600 dark:text-purple-400">
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-purple-100 dark:bg-purple-950 text-purple-600 dark:text-purple-400"
+                      x-text="queueSearch.trim().length > 0 ? countVisibleIn({{ json_encode($switchIds) }}) + ' / {{ $grouped['switch_customer']->count() }} SO' : '{{ $grouped['switch_customer']->count() }} SO'">
                     {{ $grouped['switch_customer']->count() }} SO
                 </span>
             </div>
@@ -606,7 +652,7 @@
                     </thead>
                     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
                         @foreach($grouped['switch_customer'] as $item)
-                        <tr class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-purple-50/30 dark:bg-purple-950/20' : ''">
+                        <tr x-show="matchesSearch({{ $item->id }})" class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-purple-50/30 dark:bg-purple-950/20' : ''">
                             <td class="py-2.5 px-3 text-center">
                                 <input type="checkbox" :value="{{ $item->id }}" x-model="selectedItems"
                                     class="w-4 h-4 text-purple-600 rounded border-slate-300 dark:border-slate-700 focus:ring-purple-500">
@@ -1056,12 +1102,30 @@
 </div>
 
 <script>
+@php
+    $queueSearchMap = [];
+    foreach ($grouped['all_items'] as $it) {
+        $parts = array_filter([
+            $it->so_number,
+            $it->customer_name,
+            $it->reserved_lot,
+            $it->source_doc,
+            $it->previous_so,
+            $it->previous_customer,
+            $it->rbo,
+            $it->product,
+            $it->order_date ? $it->order_date->format('d/m/Y') : null,
+        ]);
+        $queueSearchMap[$it->id] = mb_strtolower(implode(' ', $parts));
+    }
+@endphp
 function listSoApp() {
     const initialIds = [
         @foreach($grouped['all_items'] as $it)
             {{ $it->id }},
         @endforeach
     ];
+    const searchIndex = @json($queueSearchMap);
     const initialExpandedHistoryBatches = [
         @if(!empty($historySearch))
             @foreach($batches as $b)
@@ -1073,6 +1137,7 @@ function listSoApp() {
     return {
         activeTab: '{{ $activeTab }}',
         totalUnprinted: {{ $totalUnprinted }},
+        queueSearch: '',
         syncing: false,
         downloading: false,
         syncDateFrom: '{{ date('Y-m-d') }}',
@@ -1081,7 +1146,7 @@ function listSoApp() {
         alertType: 'success',
         showPreviewModal: false,
         previewUrl: '',
-        selectedItems: [...initialIds],
+        selectedItems: [],
         allItemIds: [...initialIds],
         expandedHistoryBatches: [...initialExpandedHistoryBatches],
 
@@ -1180,32 +1245,52 @@ function listSoApp() {
             window.history.replaceState({}, '', url.pathname + (url.search ? url.search : ''));
         },
 
+        matchesSearch(id) {
+            const q = this.queueSearch.trim().toLowerCase();
+            if (!q) return true;
+            const hay = searchIndex[id] || '';
+            return hay.includes(q);
+        },
+
+        countVisibleIn(ids) {
+            if (!ids || ids.length === 0) return 0;
+            const q = this.queueSearch.trim().toLowerCase();
+            if (!q) return ids.length;
+            return ids.filter(id => (searchIndex[id] || '').includes(q)).length;
+        },
+
         isAllSelected() {
-            return this.allItemIds.length > 0 && this.selectedItems.length === this.allItemIds.length;
+            const visibleIds = this.allItemIds.filter(id => this.matchesSearch(id));
+            return visibleIds.length > 0 && visibleIds.every(id => this.selectedItems.includes(id));
         },
 
         toggleSelectAll(checked) {
             if (checked) {
-                this.selectedItems = [...this.allItemIds];
+                const visibleIds = this.allItemIds.filter(id => this.matchesSearch(id));
+                const set = new Set(this.selectedItems);
+                visibleIds.forEach(id => set.add(id));
+                this.selectedItems = Array.from(set);
             } else {
                 this.selectedItems = [];
             }
         },
 
         toggleSection(sectionIds, checked) {
+            const targetIds = sectionIds.filter(id => this.matchesSearch(id));
             if (checked) {
                 const set = new Set(this.selectedItems);
-                sectionIds.forEach(id => set.add(id));
+                targetIds.forEach(id => set.add(id));
                 this.selectedItems = Array.from(set);
             } else {
-                const set = new Set(sectionIds);
+                const set = new Set(targetIds);
                 this.selectedItems = this.selectedItems.filter(id => !set.has(id));
             }
         },
 
         isSectionAllSelected(sectionIds) {
             if (!sectionIds || sectionIds.length === 0) return false;
-            return sectionIds.every(id => this.selectedItems.includes(id));
+            const visibleIds = sectionIds.filter(id => this.matchesSearch(id));
+            return visibleIds.length > 0 && visibleIds.every(id => this.selectedItems.includes(id));
         },
 
         openPreview() {

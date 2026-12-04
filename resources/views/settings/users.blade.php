@@ -257,6 +257,7 @@ function userManagementApp() {
                                             @if($u->canViewUninvoicedAccounting()) <span class="text-[9px] font-bold text-teal-800 dark:text-teal-200 bg-teal-200/60 dark:bg-teal-800/40 px-1 rounded">(Uninvoiced)</span> @endif
                                         </span> 
                                     @endif
+                                    @if($u->hasMenuPermission('history-mobil')) <span class="px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/80 text-[10px] font-semibold text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-700/80">History Mobil</span> @endif
                                 </div>
                             </td>
                             <td class="py-4 px-6 text-right">
@@ -495,6 +496,13 @@ function userManagementApp() {
                             <div class="flex items-center justify-between w-full">
                                 <span class="font-bold text-emerald-600 dark:text-emerald-400">Accounting Report</span>
                                 <span class="text-[9px] font-bold px-1 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">ACC</span>
+                            </div>
+                        </label>
+                        <label class="flex items-center gap-2 p-2 rounded-xl hover:bg-slate-200/50 dark:hover:bg-slate-900 cursor-pointer transition-colors text-slate-800 dark:text-slate-300 border border-teal-500/20 bg-teal-500/5">
+                            <input type="checkbox" name="menu_permissions[]" value="history-mobil" x-model="form.menu_permissions" class="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-teal-600 focus:ring-teal-500">
+                            <div class="flex items-center justify-between w-full">
+                                <span class="font-bold text-teal-700 dark:text-teal-400">History Mobil</span>
+                                <span class="text-[9px] font-bold px-1 py-0.5 rounded bg-teal-100 text-teal-700 dark:bg-teal-500/20 dark:text-teal-300">WHS</span>
                             </div>
                         </label>
                     </div>

@@ -6077,5 +6077,473 @@ class OdooService
             'total_records'         => count($items),
         ];
     }
+
+    /**
+     * Search Odoo stock.lot records matching a Nopol query and build full live
+     * Customer / SO rental history from Traceability (stock.move.line) + sale.order.
+     * Does NOT persist anything to the local database.
+     */
+    public function fetchVehicleCustomerHistory(string $nopol, ?int $lotId = null): array
+    {
+        $query = trim($nopol);
+        if ($query === '' && !$lotId) {
+            return [
+                'success' => false,
+                'message' => 'Please enter a Nopol / Lot Serial Number.',
+                'candidates' => [],
+                'lot' => null,
+                'history' => [],
+                'traceability' => [],
+            ];
+        }
+
+        try {
+            $lotFields = ['id', 'name', 'product_id', 'rental_id', 'ref', 'engine_number', 'is_on_hand'];
+            $candidates = [];
+            $selectedLot = null;
+
+            if ($lotId) {
+                $res = $this->execute('stock.lot', 'read', [[(int) $lotId], $lotFields]);
+                if (!empty($res[0])) {
+                    $selectedLot = $res[0];
+                    $candidates = [$selectedLot];
+                }
+            }
+
+            if (!$selectedLot && $query !== '') {
+                // Exact case-insensitive match first; fall back to partial match if none found
+                $exact = $this->execute('stock.lot', 'search_read', [
+                    [['name', '=ilike', $query]],
+                ], [
+                    'fields' => $lotFields,
+                    'limit' => 10,
+                    'order' => 'id desc',
+                ]);
+
+                if (count($exact) === 1) {
+                    $selectedLot = $exact[0];
+                    $candidates = $exact;
+                } elseif (count($exact) > 1) {
+                    $candidates = $exact;
+                    $selectedLot = $exact[0];
+                } else {
+                    $partial = $this->execute('stock.lot', 'search_read', [
+                        [['name', 'ilike', $query]],
+                    ], [
+                        'fields' => $lotFields,
+                        'limit' => 25,
+                        'order' => 'name asc',
+                    ]);
+                    $candidates = $partial;
+                    if (count($partial) === 1) {
+                        $selectedLot = $partial[0];
+                    }
+                }
+            }
+
+            if (empty($candidates)) {
+                return [
+                    'success' => false,
+                    'message' => "No vehicle found in Odoo matching '{$query}'.",
+                    'candidates' => [],
+                    'lot' => null,
+                    'history' => [],
+                    'traceability' => [],
+                ];
+            }
+
+            // Multiple partial matches and none explicitly chosen yet -> let UI pick
+            if (!$selectedLot) {
+                return [
+                    'success' => true,
+                    'needs_selection' => true,
+                    'candidates' => $this->formatLotCandidates($candidates),
+                    'lot' => null,
+                    'history' => [],
+                    'traceability' => [],
+                ];
+            }
+
+            $targetLotId = (int) $selectedLot['id'];
+            $moveLines = $this->execute('stock.move.line', 'search_read', [
+                [['lot_id', '=', $targetLotId], ['state', '=', 'done']],
+            ], [
+                'fields' => [
+                    'id', 'date', 'picking_id', 'move_id', 'reference',
+                    'origin', 'location_id', 'location_dest_id', 'picking_partner_id',
+                ],
+                'order' => 'date asc, id asc',
+            ]);
+
+            // Batch-read picking origin/partner fallback & stock.move restrict_lot_id fallback
+            $pickingIds = [];
+            $moveIds = [];
+            foreach ($moveLines as $ml) {
+                if (!empty($ml['picking_id'][0])) {
+                    $pickingIds[(int) $ml['picking_id'][0]] = true;
+                }
+                if (!empty($ml['move_id'][0])) {
+                    $moveIds[(int) $ml['move_id'][0]] = true;
+                }
+            }
+
+            $pickingMap = [];
+            if (!empty($pickingIds)) {
+                $pickings = $this->execute('stock.picking', 'read', [
+                    array_keys($pickingIds),
+                    ['id', 'name', 'origin', 'partner_id'],
+                ]);
+                foreach ($pickings as $p) {
+                    $pickingMap[(int) $p['id']] = [
+                        'name' => $p['name'] ?? '',
+                        'origin' => $p['origin'] ?: '',
+                        'partner' => is_array($p['partner_id'] ?? null) ? ($p['partner_id'][1] ?? '') : '',
+                    ];
+                }
+            }
+
+            $moveRestrictLotMap = [];
+            if (!empty($moveIds)) {
+                try {
+                    $moves = $this->execute('stock.move', 'read', [
+                        array_keys($moveIds),
+                        ['id', 'restrict_lot_id'],
+                    ]);
+                    foreach ($moves as $mv) {
+                        if (!empty($mv['restrict_lot_id'][0])) {
+                            $moveRestrictLotMap[(int) $mv['id']] = [
+                                'id' => (int) $mv['restrict_lot_id'][0],
+                                'name' => (string) ($mv['restrict_lot_id'][1] ?? ''),
+                            ];
+                        }
+                    }
+                } catch (\Throwable $ignored) {
+                }
+            }
+
+            $isCustomerLoc = static function (string $loc): bool {
+                $u = strtoupper($loc);
+                return !str_contains($u, 'VENDOR') && (str_contains($u, 'RENTAL') || str_contains($u, 'CUSTOMERS'));
+            };
+            $isServiceLoc = static function (string $loc): bool {
+                return str_contains(strtoupper($loc), 'SERVICE');
+            };
+            $formatWib = static function (?string $raw, string $fmt = 'd M Y'): ?string {
+                if (empty($raw)) {
+                    return null;
+                }
+                try {
+                    return \Carbon\Carbon::parse($raw, 'UTC')->setTimezone('Asia/Jakarta')->format($fmt);
+                } catch (\Throwable $e) {
+                    return substr((string) $raw, 0, 10);
+                }
+            };
+
+            // Build paired rental stays chronologically from Traceability moves
+            $stays = [];
+            $openStayIdx = null;
+            $traceability = [];
+
+            foreach ($moveLines as $ml) {
+                $fromLoc = is_array($ml['location_id'] ?? null) ? (string) ($ml['location_id'][1] ?? '') : '';
+                $toLoc = is_array($ml['location_dest_id'] ?? null) ? (string) ($ml['location_dest_id'][1] ?? '') : '';
+                $pickingId = !empty($ml['picking_id'][0]) ? (int) $ml['picking_id'][0] : null;
+                $moveId = !empty($ml['move_id'][0]) ? (int) $ml['move_id'][0] : null;
+                $pickingInfo = $pickingId ? ($pickingMap[$pickingId] ?? []) : [];
+
+                $rawOrigin = trim((string) (($ml['origin'] ?: null) ?? ($pickingInfo['origin'] ?? '')));
+                $partner = is_array($ml['picking_partner_id'] ?? null)
+                    ? (string) ($ml['picking_partner_id'][1] ?? '')
+                    : (string) ($pickingInfo['partner'] ?? '');
+                $ref = (string) ($ml['reference'] ?? ($pickingInfo['name'] ?? ''));
+
+                $fromCust = $isCustomerLoc($fromLoc);
+                $toCust = $isCustomerLoc($toLoc);
+                $fromSvc = $isServiceLoc($fromLoc);
+                $toSvc = $isServiceLoc($toLoc);
+
+                $moveType = 'OTHER';
+                if (!$fromCust && !$fromSvc && $toCust) {
+                    $moveType = 'DISPATCH';
+                } elseif ($fromCust && !$toCust && !$toSvc) {
+                    $moveType = 'RETURN';
+                } elseif ($fromSvc || $toSvc) {
+                    $moveType = 'SERVICE';
+                }
+
+                $traceability[] = [
+                    'date_wib' => $formatWib($ml['date'] ?? null, 'd M Y H:i') ?? '-',
+                    'date_raw' => $ml['date'] ?? '',
+                    'reference' => $ref ?: '-',
+                    'origin' => $rawOrigin ?: '-',
+                    'from' => $fromLoc,
+                    'to' => $toLoc,
+                    'partner' => $partner ?: '-',
+                    'move_type' => $moveType,
+                ];
+
+                if ($moveType === 'DISPATCH') {
+                    // Close unreturned prior stay if a new customer dispatch happened without return move
+                    $soNumber = $rawOrigin ?: $ref;
+                    $stays[] = [
+                        'so_number' => $soNumber,
+                        'picking_partner' => $partner,
+                        'out_date_raw' => $ml['date'] ?? '',
+                        'out_date' => $formatWib($ml['date'] ?? null, 'd M Y H:i'),
+                        'out_ref' => $ref,
+                        'out_from' => $fromLoc,
+                        'in_date_raw' => null,
+                        'in_date' => null,
+                        'in_ref' => null,
+                        'in_to' => null,
+                        'restrict_lot' => $moveId ? ($moveRestrictLotMap[$moveId] ?? null) : null,
+                    ];
+                    $openStayIdx = count($stays) - 1;
+                } elseif ($moveType === 'RETURN') {
+                    // Prefer matching SO if an open stay matches; otherwise close the current open stay
+                    $matchedIdx = null;
+                    if ($openStayIdx !== null) {
+                        if ($rawOrigin !== '' && strtoupper($stays[$openStayIdx]['so_number']) === strtoupper($rawOrigin)) {
+                            $matchedIdx = $openStayIdx;
+                        } else {
+                            // Search backwards for an open stay with matching SO, else fallback to $openStayIdx
+                            for ($i = count($stays) - 1; $i >= 0; $i--) {
+                                if ($stays[$i]['in_date_raw'] === null && $rawOrigin !== '' && strtoupper($stays[$i]['so_number']) === strtoupper($rawOrigin)) {
+                                    $matchedIdx = $i;
+                                    break;
+                                }
+                            }
+                            if ($matchedIdx === null) {
+                                $matchedIdx = $openStayIdx;
+                            }
+                        }
+                    }
+
+                    if ($matchedIdx !== null) {
+                        $stays[$matchedIdx]['in_date_raw'] = $ml['date'] ?? '';
+                        $stays[$matchedIdx]['in_date'] = $formatWib($ml['date'] ?? null, 'd M Y H:i');
+                        $stays[$matchedIdx]['in_ref'] = $ref;
+                        $stays[$matchedIdx]['in_to'] = $toLoc;
+                        if (empty($stays[$matchedIdx]['picking_partner']) && $partner !== '') {
+                            $stays[$matchedIdx]['picking_partner'] = $partner;
+                        }
+                        if ($matchedIdx === $openStayIdx) {
+                            $openStayIdx = null;
+                        }
+                    } else {
+                        // Return without a preceding dispatch move in Odoo history
+                        $stays[] = [
+                            'so_number' => $rawOrigin ?: $ref,
+                            'picking_partner' => $partner,
+                            'out_date_raw' => null,
+                            'out_date' => null,
+                            'out_ref' => null,
+                            'out_from' => null,
+                            'in_date_raw' => $ml['date'] ?? '',
+                            'in_date' => $formatWib($ml['date'] ?? null, 'd M Y H:i'),
+                            'in_ref' => $ref,
+                            'in_to' => $toLoc,
+                            'restrict_lot' => null,
+                        ];
+                    }
+                }
+            }
+
+            // Include lot's active rental_id if it is not yet represented by an open stay
+            $lotRentalSo = is_array($selectedLot['rental_id'] ?? null) ? trim((string) ($selectedLot['rental_id'][1] ?? '')) : '';
+            if ($lotRentalSo !== '') {
+                $alreadyOpen = false;
+                foreach ($stays as $s) {
+                    if ($s['in_date_raw'] === null && strtoupper($s['so_number']) === strtoupper($lotRentalSo)) {
+                        $alreadyOpen = true;
+                        break;
+                    }
+                }
+                if (!$alreadyOpen) {
+                    $stays[] = [
+                        'so_number' => $lotRentalSo,
+                        'picking_partner' => '',
+                        'out_date_raw' => null,
+                        'out_date' => null,
+                        'out_ref' => 'Assigned on Lot',
+                        'out_from' => null,
+                        'in_date_raw' => null,
+                        'in_date' => null,
+                        'in_ref' => null,
+                        'in_to' => null,
+                        'restrict_lot' => null,
+                    ];
+                }
+            }
+
+            // Collect unique SO names (R/...) and batch fetch sale.order + sale.order.line
+            $soNamesToFetch = [];
+            foreach ($stays as $s) {
+                if (!empty($s['so_number']) && preg_match('/^R\//i', $s['so_number'])) {
+                    $soNamesToFetch[$s['so_number']] = true;
+                }
+            }
+
+            $soMap = [];
+            $reservedLotIdsToResolve = [];
+            if (!empty($soNamesToFetch)) {
+                $saleOrders = $this->execute('sale.order', 'search_read', [
+                    [['name', 'in', array_keys($soNamesToFetch)]],
+                ], [
+                    'fields' => [
+                        'id', 'name', 'partner_id', 'state', 'rental_type',
+                        'actual_start_rental', 'actual_end_rental', 'rental_start_date', 'rental_return_date',
+                        'order_line',
+                    ],
+                ]);
+
+                $allOrderLineIds = [];
+                foreach ($saleOrders as $so) {
+                    if (!empty($so['order_line'])) {
+                        $allOrderLineIds = array_merge($allOrderLineIds, (array) $so['order_line']);
+                    }
+                }
+
+                $soReservedLotIds = [];
+                if (!empty($allOrderLineIds)) {
+                    $orderLines = $this->execute('sale.order.line', 'read', [
+                        array_values(array_unique($allOrderLineIds)),
+                        ['id', 'order_id', 'reserved_lot_ids'],
+                    ]);
+                    foreach ($orderLines as $ol) {
+                        $soName = is_array($ol['order_id'] ?? null) ? ($ol['order_id'][1] ?? null) : null;
+                        if ($soName && !empty($ol['reserved_lot_ids'])) {
+                            foreach ((array) $ol['reserved_lot_ids'] as $rlId) {
+                                $rlInt = (int) $rlId;
+                                $soReservedLotIds[$soName][$rlInt] = true;
+                                if ($rlInt !== $targetLotId) {
+                                    $reservedLotIdsToResolve[$rlInt] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                foreach ($saleOrders as $so) {
+                    $name = $so['name'];
+                    $startRaw = $so['actual_start_rental'] ?: ($so['rental_start_date'] ?: null);
+                    $endRaw = $so['actual_end_rental'] ?: ($so['rental_return_date'] ?: null);
+                    $soMap[strtoupper($name)] = [
+                        'name' => $name,
+                        'customer' => is_array($so['partner_id'] ?? null) ? ($so['partner_id'][1] ?? '') : '',
+                        'state' => $so['state'] ?? '',
+                        'rental_type' => $so['rental_type'] ?? '',
+                        'actual_start_rental' => $formatWib($startRaw, 'd M Y'),
+                        'actual_end_rental' => $formatWib($endRaw, 'd M Y'),
+                        'reserved_lot_ids' => array_keys($soReservedLotIds[$name] ?? []),
+                    ];
+                }
+            }
+
+            $reservedLotNames = [];
+            if (!empty($reservedLotIdsToResolve)) {
+                $rLots = $this->execute('stock.lot', 'read', [
+                    array_keys($reservedLotIdsToResolve),
+                    ['id', 'name'],
+                ]);
+                foreach ($rLots as $rl) {
+                    $reservedLotNames[(int) $rl['id']] = (string) ($rl['name'] ?? '');
+                }
+            }
+
+            // Enrich history stays and sort newest first
+            $history = [];
+            foreach (array_reverse($stays) as $s) {
+                $soKey = strtoupper((string) $s['so_number']);
+                $soInfo = $soMap[$soKey] ?? null;
+
+                $status = 'UNKNOWN';
+                $rboForLots = [];
+                if ($soInfo && !empty($soInfo['reserved_lot_ids'])) {
+                    if (in_array($targetLotId, $soInfo['reserved_lot_ids'], true)) {
+                        $status = 'ORIGINAL';
+                    } else {
+                        $status = 'RBO';
+                        foreach ($soInfo['reserved_lot_ids'] as $rlId) {
+                            if (!empty($reservedLotNames[$rlId])) {
+                                $rboForLots[] = $reservedLotNames[$rlId];
+                            }
+                        }
+                    }
+                } elseif (!empty($s['restrict_lot']['id'])) {
+                    if ((int) $s['restrict_lot']['id'] === $targetLotId) {
+                        $status = 'ORIGINAL';
+                    } else {
+                        $status = 'RBO';
+                        if (!empty($s['restrict_lot']['name'])) {
+                            $rboForLots[] = $s['restrict_lot']['name'];
+                        }
+                    }
+                }
+
+                $customerName = ($soInfo && $soInfo['customer'] !== '')
+                    ? $soInfo['customer']
+                    : ($s['picking_partner'] ?: '-');
+
+                $isActiveOnLot = ($lotRentalSo !== '' && strtoupper($lotRentalSo) === $soKey && $s['in_date_raw'] === null);
+
+                $history[] = [
+                    'so_number' => $soInfo['name'] ?? $s['so_number'],
+                    'customer_name' => $customerName,
+                    'status' => $status,
+                    'rbo_for_lots' => $rboForLots,
+                    'actual_start_rental' => $soInfo['actual_start_rental'] ?? '-',
+                    'actual_end_rental' => $soInfo['actual_end_rental'] ?? '-',
+                    'so_state' => $soInfo['state'] ?? '',
+                    'rental_type' => $soInfo['rental_type'] ?? '',
+                    'trace_out_date' => $s['out_date'] ?? '-',
+                    'trace_out_ref' => $s['out_ref'] ?? '-',
+                    'trace_in_date' => $s['in_date'] ?? null,
+                    'trace_in_ref' => $s['in_ref'] ?? null,
+                    'is_active' => $isActiveOnLot || ($s['in_date_raw'] === null && $s['out_date_raw'] !== null),
+                ];
+            }
+
+            return [
+                'success' => true,
+                'needs_selection' => false,
+                'candidates' => $this->formatLotCandidates($candidates),
+                'lot' => [
+                    'id' => $targetLotId,
+                    'name' => (string) ($selectedLot['name'] ?? ''),
+                    'product' => is_array($selectedLot['product_id'] ?? null) ? ($selectedLot['product_id'][1] ?? '-') : '-',
+                    'internal_reference' => $selectedLot['ref'] ?: '-',
+                    'engine_number' => $selectedLot['engine_number'] ?: '-',
+                    'current_rental' => $lotRentalSo ?: null,
+                    'is_on_hand' => (bool) ($selectedLot['is_on_hand'] ?? false),
+                ],
+                'history' => $history,
+                'traceability' => array_reverse($traceability),
+            ];
+        } catch (\Throwable $e) {
+            \Log::error('fetchVehicleCustomerHistory failed: ' . $e->getMessage());
+            return [
+                'success' => false,
+                'message' => 'Failed to query Odoo: ' . $e->getMessage(),
+                'candidates' => [],
+                'lot' => null,
+                'history' => [],
+                'traceability' => [],
+            ];
+        }
+    }
+
+    /**
+     * Format stock.lot candidate rows for selection UI.
+     */
+    protected function formatLotCandidates(array $candidates): array
+    {
+        return array_map(static fn($l) => [
+            'id' => (int) $l['id'],
+            'name' => (string) ($l['name'] ?? ''),
+            'product' => is_array($l['product_id'] ?? null) ? ($l['product_id'][1] ?? '-') : '-',
+            'current_rental' => is_array($l['rental_id'] ?? null) ? ($l['rental_id'][1] ?? null) : null,
+        ], $candidates);
+    }
 }
 
