@@ -9,6 +9,7 @@ use Maatwebsite\Excel\Concerns\ShouldAutoSize;
 use Maatwebsite\Excel\Concerns\WithTitle;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\AfterSheet;
+use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
@@ -206,6 +207,19 @@ class SummaryRentedVehicleVehicleSheet implements FromArray, ShouldAutoSize, Wit
         $this->buildRows();
     }
 
+    protected function toExcelDate(?string $dateStr)
+    {
+        if (empty($dateStr) || $dateStr === '-') {
+            return '';
+        }
+        try {
+            $dt = Carbon::createFromFormat('!d/m/Y', trim($dateStr));
+            return ExcelDate::dateTimeToExcel($dt);
+        } catch (\Throwable $e) {
+            return $dateStr;
+        }
+    }
+
     public function title(): string
     {
         return 'Vehicle Details';
@@ -262,8 +276,8 @@ class SummaryRentedVehicleVehicleSheet implements FromArray, ShouldAutoSize, Wit
                     $custName,
                     $v['so'] ?? '-',
                     $v['nopol'] ?? '-',
-                    $v['actual_start_rental'] ?? '-',
-                    $v['actual_end_rental'] ?? '-',
+                    $this->toExcelDate($v['actual_start_rental'] ?? null),
+                    $this->toExcelDate($v['actual_end_rental'] ?? null),
                     $v['product'] ?? '-',
                     $periodDisplay,
                 ];
@@ -334,10 +348,11 @@ class SummaryRentedVehicleVehicleSheet implements FromArray, ShouldAutoSize, Wit
                 // Enable AutoFilter for Accountants
                 $sheet->setAutoFilter("A{$this->headerRow}:{$lastColLetter}" . ($this->totalRow - 1));
 
-                // Date alignment for Actual Start Rental & Actual End Rental (columns D:E)
+                // Excel date format (d-mmm-yy, right-aligned) for Actual Start Rental & Actual End Rental (columns D:E)
                 $firstRow = $this->firstDataRow;
                 $lastRow = $this->totalRow;
-                $sheet->getStyle("D{$firstRow}:E{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+                $sheet->getStyle("D{$firstRow}:E{$lastRow}")->getNumberFormat()->setFormatCode('d-mmm-yy');
+                $sheet->getStyle("D{$firstRow}:E{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
 
                 // Number formatting for Qty & Value columns (from column 8 to totalCols)
                 for ($col = 8; $col <= $totalCols; $col++) {

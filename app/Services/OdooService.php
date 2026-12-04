@@ -4242,8 +4242,8 @@ class OdooService
             }
         }
 
-        // Free intermediate arrays before caching
-        unset($batch, $allPartnerIds, $zeroOrderIds, $regularOrders, $filteredRegularOrders);
+        // Free intermediate arrays before caching (keep $filteredRegularOrders until after $masterData is built)
+        unset($batch, $allPartnerIds, $zeroOrderIds, $regularOrders);
         gc_collect_cycles();
 
         if ($onProgress) {
@@ -4262,6 +4262,8 @@ class OdooService
             'sync_message' => "Full sync complete: " . count($orders) . " active contracts, {$periodCount} periods, and " . count($filteredRegularOrders ?? []) . " regular rentals synced for {$year}.",
             'cached_at' => now()->toDateTimeString(),
         ];
+
+        unset($filteredRegularOrders);
 
         \Illuminate\Support\Facades\Cache::store('file')->forever($cacheKey, $masterData);
 

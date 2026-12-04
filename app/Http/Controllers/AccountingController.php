@@ -70,6 +70,7 @@ class AccountingController extends Controller
                 $excludeOthersLt,
                 $search !== '' ? $search : null
             );
+            unset($masterData);
 
             if ($changesOnly && !empty($reportData['customers'])) {
                 $filteredCustomers = array_filter($reportData['customers'], function ($c) {
@@ -255,6 +256,7 @@ class AccountingController extends Controller
             $search !== '' ? $search : null,
             $splitVehiclesBySo
         );
+        unset($masterData);
 
         if ($changesOnly && !empty($reportData['customers'])) {
             $filteredCustomers = array_filter($reportData['customers'], function ($c) {
@@ -331,6 +333,7 @@ class AccountingController extends Controller
             $excludeOthersLt,
             $search !== '' ? $search : null
         );
+        unset($masterData);
 
         if ($changesOnly && !empty($reportData['customers'])) {
             $filteredCustomers = array_filter($reportData['customers'], function ($c) {
