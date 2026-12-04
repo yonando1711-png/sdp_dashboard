@@ -49,7 +49,7 @@
                             <a href="{{ route('accounting.summary-rented-vehicle', array_merge(request()->except(['year', 'sync_type']), ['year' => $yOpt])) }}"
                                class="flex items-center justify-between px-2.5 py-1.5 rounded-lg {{ $yOpt == $year ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 font-bold' : 'hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200' }}">
                                 <span>{{ $yOpt }}{{ $yOpt == now()->year ? ' (Current)' : '' }}</span>
-                                @if(\Illuminate\Support\Facades\Cache::has("accounting_subscription_master_{$yOpt}"))
+                                @if(\Illuminate\Support\Facades\Cache::store('file')->has("accounting_subscription_master_{$yOpt}") || \Illuminate\Support\Facades\Cache::has("accounting_subscription_master_{$yOpt}"))
                                     <span class="w-2 h-2 rounded-full bg-emerald-500" title="Synced in Cache"></span>
                                 @endif
                             </a>
@@ -554,9 +554,9 @@
                                             @endif
                                             <span class="font-bold text-slate-800 dark:text-slate-100">{{ $customer['customer_name'] }}</span>
                                         </div>
-                                        <!-- Row Expand Toggle for Vehicle Details -->
-                                        <button type="button" @click="expandedRows['{{ $index }}'] = !expandedRows['{{ $index }}']"
-                                                class="p-1 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-all">
+                                         <!-- Row Expand Toggle for Vehicle Details -->
+                                         <button type="button" @click="toggleCustomerExpand('{{ $index }}', $event.currentTarget.closest('tr'))"
+                                                 class="p-1 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-all">
                                             <svg class="w-3.5 h-3.5 transition-transform duration-200" :class="{ 'rotate-90': expandedRows['{{ $index }}'] }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
                                             </svg>
@@ -598,99 +598,6 @@
                                     {{ $customer['max_qty'] }}
                                 </td>
                                 <td class="py-2 px-2 text-right font-mono font-black text-indigo-600 dark:text-indigo-400 bg-slate-50/50 dark:bg-slate-800/50">
-                                    Rp {{ number_format($customer['total_value']) }}
-                                </td>
-                            </tr>
-
-                            <!-- Active Contract Vehicles Banner Row (when expanded) -->
-                            <tr x-show="expandedRows['{{ $index }}']" x-cloak class="bg-indigo-50/70 dark:bg-indigo-950/40 border-y border-indigo-100 dark:border-indigo-900/50">
-                                <td :colspan="{{ count($reportData['month_keys']) * 2 + 3 }}" class="py-2 px-3 pl-8 text-xs font-bold text-indigo-700 dark:text-indigo-300">
-                                    <div class="flex items-center justify-between">
-                                        <div class="flex items-center gap-2">
-                                            <div class="p-1 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-                                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path></svg>
-                                            </div>
-                                            <span>Active Contract Vehicles ({{ count($customer['vehicles'] ?? []) }} Units)</span>
-                                        </div>
-                                        <span class="text-[11px] text-slate-500 dark:text-slate-400 font-normal">
-                                            Normalized monthly rate: <span class="font-medium text-slate-700 dark:text-slate-200">Yearly ÷ 12, Quarterly ÷ 3, Bi-monthly ÷ 2</span>
-                                        </span>
-                                    </div>
-                                </td>
-                            </tr>
-
-                            <!-- Each Vehicle as a Direct Row in the Main Table for Perfect Column Alignment -->
-                            @foreach($customer['vehicles'] ?? [] as $v)
-                                <tr x-show="expandedRows['{{ $index }}']" x-cloak class="bg-slate-50/40 dark:bg-slate-900/40 hover:bg-indigo-50/30 dark:hover:bg-slate-800/50 border-b border-slate-100 dark:border-slate-800 transition-colors">
-                                    <!-- Customer Column: Sticky Left (Nopol, SO, Vehicle Model) -->
-                                    <td class="py-2 px-3 sticky left-0 z-10 bg-slate-50 dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700 pl-8 shadow-sm">
-                                        <div class="flex items-center gap-1.5">
-                                            <span class="font-mono font-black text-slate-800 dark:text-slate-100 text-[11px] whitespace-nowrap">{{ $v['nopol'] }}</span>
-                                            <span class="text-[9px] font-mono text-indigo-600 dark:text-indigo-400 bg-indigo-500/10 px-1 py-0.5 rounded whitespace-nowrap font-semibold">{{ $v['so'] }}</span>
-                                        </div>
-                                        <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[210px] mt-0.5" title="{{ $v['product'] }}">
-                                            {{ $v['product'] }}
-                                        </div>
-                                    </td>
-
-                                    <!-- Monthly Qty & Value Columns (EXACT same columns as parent table) -->
-                                    @foreach($reportData['month_keys'] as $mKey)
-                                        @php $mUnit = $v['months'][$mKey] ?? null; @endphp
-                                        <!-- Qty Column (directly aligns under QTY header) -->
-                                        <td class="py-2 px-2 text-center border-r border-slate-100 dark:border-slate-700/50 font-mono text-[11px] {{ $mUnit && !empty($mUnit['active']) ? 'text-slate-700 dark:text-slate-300 font-semibold' : 'text-slate-300 dark:text-slate-600' }}">
-                                            {{ $mUnit && !empty($mUnit['active']) ? '1' : '-' }}
-                                        </td>
-                                        <!-- Value Column (directly aligns under VALUE (IDR) header) -->
-                                        <td class="py-2 px-2 text-right border-r border-slate-200 dark:border-slate-700 font-mono text-[11px]">
-                                            @if($mUnit && !empty($mUnit['active']))
-                                                <div class="flex flex-col items-end">
-                                                    <span class="font-bold text-slate-800 dark:text-slate-100">
-                                                        {{ number_format($mUnit['monthly_rate']) }}
-                                                    </span>
-                                                    <div class="inline-flex items-center gap-1 mt-0.5 px-2 py-0.5 rounded-full text-[9px] font-semibold border shadow-2xs {{ $mUnit['period'] === 'Yearly' ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-500/30' : ($mUnit['period'] === 'Quarterly' ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-500/30' : ($mUnit['period'] === 'Bi-monthly' ? 'bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 border-cyan-500/30' : 'bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600')) }}">
-                                                        @if(!empty($mUnit['period_change']))
-                                                            <span title="{{ $mUnit['period_change'] }}" class="cursor-help text-[10px] leading-none" role="img" aria-label="Period change">🔄</span>
-                                                        @endif
-                                                        @if(!empty($mUnit['price_change']))
-                                                            <span title="{{ $mUnit['price_change'] }}" class="cursor-help text-[10px] leading-none" role="img" aria-label="Price change">💲</span>
-                                                        @endif
-                                                        <span>{{ $mUnit['period'] }}{{ $mUnit['rental_qty'] > 1 ? ' (÷'.(int)$mUnit['rental_qty'].')' : '' }}</span>
-                                                    </div>
-                                                </div>
-                                            @else
-                                                <span class="text-slate-300 dark:text-slate-600 font-mono">-</span>
-                                            @endif
-                                        </td>
-                                    @endforeach
-
-                                    <!-- Period Total Max Qty (directly aligns under Max Qty header) -->
-                                    <td class="py-2 px-2 text-center border-r border-slate-200 dark:border-slate-700 font-mono text-[11px] text-slate-400 bg-slate-50/30 dark:bg-slate-800/30">
-                                        {{ $v['total_value'] > 0 ? '1' : '-' }}
-                                    </td>
-                                    <!-- Period Total Value (directly aligns under Total Value header) -->
-                                    <td class="py-2 px-2 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400 text-[11px] bg-slate-50/30 dark:bg-slate-800/30">
-                                        Rp {{ number_format($v['total_value']) }}
-                                    </td>
-                                </tr>
-                            @endforeach
-
-                            <!-- Customer Subtotal Row (at the bottom of vehicles list) -->
-                            <tr x-show="expandedRows['{{ $index }}']" x-cloak class="border-b-2 border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/30 dark:bg-slate-800/70 text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                                <td class="py-2 px-3 sticky left-0 z-10 bg-indigo-50/80 dark:bg-slate-800 border-r border-slate-200 dark:border-slate-700 pl-8 uppercase tracking-wider text-[10px] text-slate-500 dark:text-slate-400 shadow-sm">
-                                    ↳ Subtotal ({{ count($customer['vehicles'] ?? []) }} Units)
-                                </td>
-                                @foreach($reportData['month_keys'] as $mKey)
-                                    <td class="py-2 px-2 text-center border-r border-slate-100 dark:border-slate-700/50 font-mono">
-                                        {{ $customer['months'][$mKey]['qty'] > 0 ? $customer['months'][$mKey]['qty'] : '-' }}
-                                    </td>
-                                    <td class="py-2 px-2 text-right border-r border-slate-200 dark:border-slate-700 font-mono">
-                                        {{ $customer['months'][$mKey]['value'] > 0 ? number_format($customer['months'][$mKey]['value']) : '-' }}
-                                    </td>
-                                @endforeach
-                                <td class="py-2 px-2 text-center border-r border-slate-200 dark:border-slate-700 font-mono">
-                                    {{ $customer['max_qty'] }}
-                                </td>
-                                <td class="py-2 px-2 text-right font-mono text-indigo-600 dark:text-indigo-400">
                                     Rp {{ number_format($customer['total_value']) }}
                                 </td>
                             </tr>
@@ -878,10 +785,176 @@
 
 </div>
 
+@if(!empty($reportData['customers']))
+@php
+    $lazyPayload = [
+        'months' => $reportData['month_keys'] ?? [],
+        'customers' => [],
+    ];
+    foreach ($reportData['customers'] as $cIdx => $cData) {
+        $vList = [];
+        foreach (($cData['vehicles'] ?? []) as $v) {
+            $mMap = [];
+            foreach (($lazyPayload['months']) as $mk) {
+                $mu = $v['months'][$mk] ?? null;
+                if ($mu && !empty($mu['active'])) {
+                    $mMap[$mk] = [
+                        (float)($mu['monthly_rate'] ?? 0),
+                        (string)($mu['period'] ?? ''),
+                        (int)($mu['rental_qty'] ?? 1),
+                        (string)($mu['period_change'] ?? ''),
+                        (string)($mu['price_change'] ?? ''),
+                    ];
+                }
+            }
+            $vList[] = [
+                (string)($v['so'] ?? ''),
+                (string)($v['nopol'] ?? ''),
+                (string)($v['product'] ?? ''),
+                (float)($v['total_value'] ?? 0),
+                $mMap,
+            ];
+        }
+        $cMonths = [];
+        foreach ($lazyPayload['months'] as $mk) {
+            $cm = $cData['months'][$mk] ?? ['qty' => 0, 'value' => 0];
+            $cMonths[$mk] = [(int)($cm['qty'] ?? 0), (float)($cm['value'] ?? 0)];
+        }
+        $lazyPayload['customers'][(string)$cIdx] = [
+            'v' => $vList,
+            'm' => $cMonths,
+            'mq' => (int)($cData['max_qty'] ?? 0),
+            'tv' => (float)($cData['total_value'] ?? 0),
+        ];
+    }
+@endphp
+<script type="application/json" id="srv-vehicles-data">{!! json_encode($lazyPayload, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) !!}</script>
+@php unset($lazyPayload); @endphp
+@endif
+
 <script>
 function summaryRentedVehiclePage() {
     return {
         expandedRows: {},
+        vehiclesData: null,
+        getVehiclesData() {
+            if (!this.vehiclesData) {
+                const el = document.getElementById('srv-vehicles-data');
+                this.vehiclesData = el ? JSON.parse(el.textContent || '{}') : { months: [], customers: {} };
+            }
+            return this.vehiclesData;
+        },
+        escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        },
+        formatNum(n) {
+            return Math.round(Number(n) || 0).toLocaleString('en-US');
+        },
+        toggleCustomerExpand(idx, tr) {
+            const key = String(idx);
+            if (this.expandedRows[key]) {
+                let next = tr ? tr.nextElementSibling : null;
+                while (next && next.dataset && next.dataset.expandedFor === key) {
+                    const toRemove = next;
+                    next = next.nextElementSibling;
+                    toRemove.remove();
+                }
+                this.expandedRows[key] = false;
+                return;
+            }
+
+            const payload = this.getVehiclesData();
+            const cust = payload.customers ? payload.customers[key] : null;
+            if (!cust || !tr) {
+                this.expandedRows[key] = true;
+                return;
+            }
+
+            const months = payload.months || [];
+            const colspan = months.length * 2 + 3;
+            const vehicles = cust.v || [];
+            let html = '';
+
+            html += `<tr data-expanded-for="${key}" class="bg-indigo-50/70 dark:bg-indigo-950/40 border-y border-indigo-100 dark:border-indigo-900/50">`
+                + `<td colspan="${colspan}" class="py-2 px-3 pl-8 text-xs font-bold text-indigo-700 dark:text-indigo-300">`
+                + `<div class="flex items-center justify-between">`
+                + `<div class="flex items-center gap-2">`
+                + `<div class="p-1 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">`
+                + `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path></svg>`
+                + `</div>`
+                + `<span>Active Contract Vehicles (${vehicles.length} Units)</span>`
+                + `</div>`
+                + `<span class="text-[11px] text-slate-500 dark:text-slate-400 font-normal">Normalized monthly rate: <span class="font-medium text-slate-700 dark:text-slate-200">Yearly ÷ 12, Quarterly ÷ 3, Bi-monthly ÷ 2</span></span>`
+                + `</div></td></tr>`;
+
+            for (const v of vehicles) {
+                const so = this.escapeHtml(v[0]);
+                const nopol = this.escapeHtml(v[1]);
+                const product = this.escapeHtml(v[2]);
+                const totalVal = Number(v[3]) || 0;
+                const mMap = v[4] || {};
+
+                html += `<tr data-expanded-for="${key}" class="bg-slate-50/40 dark:bg-slate-900/40 hover:bg-indigo-50/30 dark:hover:bg-slate-800/50 border-b border-slate-100 dark:border-slate-800 transition-colors">`;
+                html += `<td class="py-2 px-3 sticky left-0 z-10 bg-slate-50 dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700 pl-8 shadow-sm">`
+                    + `<div class="flex items-center gap-1.5">`
+                    + `<span class="font-mono font-black text-slate-800 dark:text-slate-100 text-[11px] whitespace-nowrap">${nopol}</span>`
+                    + `<span class="text-[9px] font-mono text-indigo-600 dark:text-indigo-400 bg-indigo-500/10 px-1 py-0.5 rounded whitespace-nowrap font-semibold">${so}</span>`
+                    + `</div>`
+                    + `<div class="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[210px] mt-0.5" title="${product}">${product}</div>`
+                    + `</td>`;
+
+                for (const mk of months) {
+                    const mu = mMap[mk];
+                    if (mu) {
+                        const rate = mu[0];
+                        const period = mu[1];
+                        const rqty = mu[2];
+                        const pChg = mu[3];
+                        const rChg = mu[4];
+                        let badgeCls = 'bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600';
+                        if (period === 'Yearly') badgeCls = 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+                        else if (period === 'Quarterly') badgeCls = 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-500/30';
+                        else if (period === 'Bi-monthly') badgeCls = 'bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 border-cyan-500/30';
+
+                        const pIcon = pChg ? `<span title="${this.escapeHtml(pChg)}" class="cursor-help text-[10px] leading-none" role="img" aria-label="Period change">🔄</span>` : '';
+                        const rIcon = rChg ? `<span title="${this.escapeHtml(rChg)}" class="cursor-help text-[10px] leading-none" role="img" aria-label="Price change">💲</span>` : '';
+                        const divLabel = rqty > 1 ? ` (÷${rqty})` : '';
+
+                        html += `<td class="py-2 px-2 text-center border-r border-slate-100 dark:border-slate-700/50 font-mono text-[11px] text-slate-700 dark:text-slate-300 font-semibold">1</td>`;
+                        html += `<td class="py-2 px-2 text-right border-r border-slate-200 dark:border-slate-700 font-mono text-[11px]">`
+                            + `<div class="flex flex-col items-end">`
+                            + `<span class="font-bold text-slate-800 dark:text-slate-100">${this.formatNum(rate)}</span>`
+                            + `<div class="inline-flex items-center gap-1 mt-0.5 px-2 py-0.5 rounded-full text-[9px] font-semibold border shadow-2xs ${badgeCls}">${pIcon}${rIcon}<span>${this.escapeHtml(period)}${divLabel}</span></div>`
+                            + `</div></td>`;
+                    } else {
+                        html += `<td class="py-2 px-2 text-center border-r border-slate-100 dark:border-slate-700/50 font-mono text-[11px] text-slate-300 dark:text-slate-600">-</td>`;
+                        html += `<td class="py-2 px-2 text-right border-r border-slate-200 dark:border-slate-700 font-mono text-[11px]"><span class="text-slate-300 dark:text-slate-600 font-mono">-</span></td>`;
+                    }
+                }
+
+                html += `<td class="py-2 px-2 text-center border-r border-slate-200 dark:border-slate-700 font-mono text-[11px] text-slate-400 bg-slate-50/30 dark:bg-slate-800/30">${totalVal > 0 ? '1' : '-'}</td>`;
+                html += `<td class="py-2 px-2 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400 text-[11px] bg-slate-50/30 dark:bg-slate-800/30">Rp ${this.formatNum(totalVal)}</td>`;
+                html += `</tr>`;
+            }
+
+            html += `<tr data-expanded-for="${key}" class="border-b-2 border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/30 dark:bg-slate-800/70 text-[11px] font-bold text-slate-700 dark:text-slate-300">`
+                + `<td class="py-2 px-3 sticky left-0 z-10 bg-indigo-50/80 dark:bg-slate-800 border-r border-slate-200 dark:border-slate-700 pl-8 uppercase tracking-wider text-[10px] text-slate-500 dark:text-slate-400 shadow-sm">↳ Subtotal (${vehicles.length} Units)</td>`;
+            for (const mk of months) {
+                const cm = (cust.m && cust.m[mk]) ? cust.m[mk] : [0, 0];
+                html += `<td class="py-2 px-2 text-center border-r border-slate-100 dark:border-slate-700/50 font-mono">${cm[0] > 0 ? cm[0] : '-'}</td>`;
+                html += `<td class="py-2 px-2 text-right border-r border-slate-200 dark:border-slate-700 font-mono">${cm[1] > 0 ? this.formatNum(cm[1]) : '-'}</td>`;
+            }
+            html += `<td class="py-2 px-2 text-center border-r border-slate-200 dark:border-slate-700 font-mono">${cust.mq || 0}</td>`;
+            html += `<td class="py-2 px-2 text-right font-mono text-indigo-600 dark:text-indigo-400">Rp ${this.formatNum(cust.tv || 0)}</td></tr>`;
+
+            tr.insertAdjacentHTML('afterend', html);
+            this.expandedRows[key] = true;
+        },
         syncModal: {
             show: false,
             year: {{ (int)$year }},

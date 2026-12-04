@@ -7,6 +7,7 @@ use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\AfterSheet;
+use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
@@ -36,6 +37,19 @@ class SummaryRentedVehicleHierarchicalExport implements FromArray, ShouldAutoSiz
         $this->monthKeys = $reportData['month_keys'] ?? [];
         $this->monthLabels = $reportData['month_labels'] ?? [];
         $this->buildRows();
+    }
+
+    protected function toExcelDate(?string $dateStr)
+    {
+        if (empty($dateStr) || $dateStr === '-') {
+            return '';
+        }
+        try {
+            $dt = Carbon::createFromFormat('!d/m/Y', trim($dateStr));
+            return ExcelDate::dateTimeToExcel($dt);
+        } catch (\Throwable $e) {
+            return $dateStr;
+        }
     }
 
     protected function buildRows(): void
@@ -98,8 +112,8 @@ class SummaryRentedVehicleHierarchicalExport implements FromArray, ShouldAutoSiz
 
                 $vehRow = [
                     $label,
-                    $v['actual_start_rental'] ?? '-',
-                    $v['actual_end_rental'] ?? '-',
+                    $this->toExcelDate($v['actual_start_rental'] ?? null),
+                    $this->toExcelDate($v['actual_end_rental'] ?? null),
                 ];
                 foreach ($this->monthKeys as $mKey) {
                     $mUnit = $v['months'][$mKey] ?? null;
@@ -199,8 +213,9 @@ class SummaryRentedVehicleHierarchicalExport implements FromArray, ShouldAutoSiz
                 $firstRow = $this->firstDataRow;
                 $lastRow = $this->totalRow;
 
-                // Date alignment for Actual Start Rental & Actual End Rental (columns B:C)
-                $sheet->getStyle("B{$firstRow}:C{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+                // Excel date format (d-mmm-yy, right-aligned) for Actual Start Rental & Actual End Rental (columns B:C)
+                $sheet->getStyle("B{$firstRow}:C{$lastRow}")->getNumberFormat()->setFormatCode('d-mmm-yy');
+                $sheet->getStyle("B{$firstRow}:C{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
 
                 for ($col = 4; $col <= $totalCols; $col++) {
                     $colLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($col);
