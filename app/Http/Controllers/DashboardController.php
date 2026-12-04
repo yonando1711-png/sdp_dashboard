@@ -57,6 +57,9 @@ class DashboardController extends Controller
                     return redirect()->route('accounting.uninvoiced');
                 }
             }
+            if ($user->hasMenuPermission('history-mobil')) {
+                return redirect()->route('warehouse.history-mobil');
+            }
             abort(403, 'Access Denied: You do not have permission to view any dashboard pages.');
         }
 

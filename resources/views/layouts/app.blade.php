@@ -143,7 +143,7 @@
 
             <!-- Scrollable Nav -->
             <nav class="p-4 space-y-1 flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar">
-                @if(auth()->check() && (auth()->user()->hasMenuPermission('dashboard') || auth()->user()->canViewStockNasional() || auth()->user()->hasMenuPermission('rental-pairs') || auth()->user()->hasMenuPermission('total-stock') || auth()->user()->hasMenuPermission('crm') || auth()->user()->hasMenuPermission('lor') || auth()->user()->canAccessSmd() || auth()->user()->hasMenuPermission('surat-kuasa') || auth()->user()->hasMenuPermission('disposal') || auth()->user()->canAccessAccountingReport()))
+                @if(auth()->check() && (auth()->user()->hasMenuPermission('dashboard') || auth()->user()->canViewStockNasional() || auth()->user()->hasMenuPermission('rental-pairs') || auth()->user()->hasMenuPermission('total-stock') || auth()->user()->hasMenuPermission('crm') || auth()->user()->hasMenuPermission('lor') || auth()->user()->canAccessSmd() || auth()->user()->hasMenuPermission('surat-kuasa') || auth()->user()->hasMenuPermission('disposal') || auth()->user()->canAccessAccountingReport() || auth()->user()->hasMenuPermission('history-mobil')))
                 <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2 mt-4 px-2 whitespace-nowrap overflow-hidden transition-all duration-300"
                     :class="sidebarCollapsed ? 'text-center' : 'px-4'">
                     <span x-show="!sidebarCollapsed">Overview</span>
@@ -415,6 +415,34 @@
                             Uninvoiced Accounting
                         </a>
                         @endif
+                    </div>
+                </div>
+                @endif
+
+                @if(auth()->check() && auth()->user()->hasMenuPermission('history-mobil'))
+                <div x-data="{ open: {{ request()->routeIs('warehouse.*') ? 'true' : 'false' }} }" class="space-y-1">
+                    <button type="button" @click="open = !open"
+                        class="sidebar-link w-full flex items-center justify-between px-4 py-3 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all group {{ request()->routeIs('warehouse.*') ? 'active' : '' }}"
+                        title="Warehouse">
+                        <div class="flex items-center gap-3">
+                            <svg class="w-6 h-6 shrink-0 transition-transform duration-300 group-hover:scale-110" fill="none"
+                                stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                    d="M3 10l9-6 9 6v9a1 1 0 01-1 1h-4v-6H8v6H4a1 1 0 01-1-1v-9z">
+                                </path>
+                            </svg>
+                            <span class="font-medium tracking-wide whitespace-nowrap transition-all duration-300 transform origin-left"
+                                :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">Warehouse</span>
+                        </div>
+                        <svg x-show="!sidebarCollapsed" class="w-4 h-4 transition-transform duration-200" :class="open ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                        </svg>
+                    </button>
+                    <div x-show="open && !sidebarCollapsed" x-transition class="pl-11 space-y-1">
+                        <a href="{{ route('warehouse.history-mobil') }}"
+                            class="block px-3 py-2 rounded-lg text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800/50 transition-colors {{ request()->routeIs('warehouse.history-mobil*') ? 'text-indigo-600 dark:text-indigo-400 font-bold bg-indigo-50/50 dark:bg-indigo-950/30' : '' }}">
+                            History Mobil
+                        </a>
                     </div>
                 </div>
                 @endif

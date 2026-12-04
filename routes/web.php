@@ -14,6 +14,7 @@ use App\Http\Controllers\DisposalController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\AccountingController;
 use App\Http\Controllers\BackupController;
+use App\Http\Controllers\WarehouseHistoryController;
 use App\Http\Middleware\CheckItAdmin;
 use App\Http\Middleware\CheckMenuPermission;
 
@@ -126,6 +127,12 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/disposal/export', [DisposalController::class, 'export'])->name('disposal.export');
         Route::post('/disposal/sync', [DisposalController::class, 'sync'])->name('disposal.sync');
         Route::post('/settings/disposal-password', [DisposalController::class, 'updatePassword'])->name('disposal.settings.update');
+    });
+
+    // Warehouse Module Routes (Strictly permitted via menu_permissions: history-mobil)
+    Route::middleware([CheckMenuPermission::class . ':history-mobil'])->group(function () {
+        Route::get('/warehouse/history-mobil', [WarehouseHistoryController::class, 'index'])->name('warehouse.history-mobil');
+        Route::get('/warehouse/history-mobil/suggest', [WarehouseHistoryController::class, 'suggest'])->name('warehouse.history-mobil.suggest');
     });
 
     // Accounting Report Module Routes (Protected by two-tier permissions)
