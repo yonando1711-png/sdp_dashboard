@@ -350,6 +350,12 @@
                     <td class="text-center">{{ $sisaMonths }}</td>
                     <td class="text-center">{{ $item->source_doc ?? '-' }}</td>
                 </tr>
+                <tr style="page-break-inside: avoid;">
+                    <td colspan="12" style="background-color: #f9fafb; padding: 3px 6px 4px 16px; font-size: 7px; line-height: 1.3; color: #1f2937; text-align: left;">
+                        <strong style="color: #991b1b;">LOG NOTE (SA){{ $item->sa_log_note_date ? ' (' . $item->sa_log_note_date . ')' : '' }}:</strong>
+                        {{ $item->sa_log_note ?: '-' }}
+                    </td>
+                </tr>
                 @endforeach
                 @endif
 

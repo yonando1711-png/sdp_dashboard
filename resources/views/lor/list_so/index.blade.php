@@ -381,6 +381,19 @@
                             <td class="py-2.5 px-3 text-center font-semibold text-slate-700 dark:text-slate-300" title="{{ $item->actual_end_rental_date && $item->end_date ? $item->actual_end_rental_date->format('d/m/Y') . ' s.d ' . $item->end_date->format('d/m/Y') : '' }}">{{ $sisaMonths }}</td>
                             <td class="py-2.5 px-3 text-center text-slate-500 text-[11px]">{{ $item->source_doc ?? '-' }}</td>
                         </tr>
+                        <tr x-show="matchesSearch({{ $item->id }})" style="border-top: 0;"
+                            :class="selectedItems.includes({{ $item->id }}) ? 'bg-rose-50/30 dark:bg-rose-950/20' : ''">
+                            <td colspan="13" class="pt-0 pb-2.5 px-3 pl-10">
+                                <div class="flex items-start gap-2 rounded-lg border border-rose-200 dark:border-rose-900 bg-slate-50 dark:bg-slate-800/50 px-3 py-1.5 text-[11px] leading-relaxed">
+                                    <span class="shrink-0 font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 text-[10px]">
+                                        Log Note (SA){{ $item->sa_log_note_date ? ' · ' . $item->sa_log_note_date : '' }}:
+                                    </span>
+                                    <span class="text-slate-700 dark:text-slate-200 whitespace-normal">
+                                        {{ $item->sa_log_note ?: '-' }}
+                                    </span>
+                                </div>
+                            </td>
+                        </tr>
                         @endforeach
                         @endif
 
@@ -1114,6 +1127,7 @@
             $it->previous_customer,
             $it->rbo,
             $it->product,
+            $it->transaction_type === 'TERMINATE' ? $it->sa_log_note : null,
             $it->order_date ? $it->order_date->format('d/m/Y') : null,
         ]);
         $queueSearchMap[$it->id] = mb_strtolower(implode(' ', $parts));

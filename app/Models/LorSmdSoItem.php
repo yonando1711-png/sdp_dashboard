@@ -69,6 +69,21 @@ class LorSmdSoItem extends Model
         return $this->raw_odoo_data['vehicle_year'] ?? null;
     }
 
+    public function getSaLogNoteAttribute()
+    {
+        return $this->raw_odoo_data['sa_log_note'] ?? null;
+    }
+
+    public function getSaLogNoteAuthorAttribute()
+    {
+        return $this->raw_odoo_data['sa_log_note_author'] ?? null;
+    }
+
+    public function getSaLogNoteDateAttribute()
+    {
+        return $this->raw_odoo_data['sa_log_note_date'] ?? null;
+    }
+
     // Scopes
     public function scopeUnprinted($query)
     {
