@@ -132,7 +132,7 @@ class LorListSoService
         }
 
         // B. Terminated or Force Closed in date range with safeguard against ancient historical terminations
-        $targetMonthStart = Carbon::parse($dateFrom)->startOfMonth()->format('Y-m-d');
+        $terminationCutoff = Carbon::parse($dateFrom)->subDays(31)->format('Y-m-d');
         try {
             $terminatedIds = $this->odooService->execute('sale.order', 'search', [[
                 ['name', 'like', 'R/'],
@@ -142,7 +142,9 @@ class LorListSoService
                 '|',
                 ['is_terminate', '=', true],
                 ['is_force_close', '=', true],
-                ['actual_end_rental', '>=', $targetMonthStart . ' 00:00:00'],
+                '|',
+                ['actual_end_rental', '=', false],
+                ['actual_end_rental', '>=', $terminationCutoff . ' 00:00:00'],
             ]]);
             $targetSoIds = array_merge($targetSoIds, (array)$terminatedIds);
         } catch (\Exception $e) {
@@ -349,11 +351,50 @@ class LorListSoService
             }
         }
 
-        // Batch resolve Chatter messages (mail.message) to accurately detect the date user wrote ET / Amandemen memos
+        // Batch resolve Chatter messages (mail.message) to accurately detect ET/Amandemen memo dates
+        // AND extract the latest Sales Admin (SA) manual Log Note for Terminate & Force Close items.
         $etMsgMap = [];
         $etMsgDatetimeMap = [];
+        $saLogNoteMap = [];
         $targetSoIdsAll = array_filter(array_column($orders, 'id'));
         if (!empty($targetSoIdsAll)) {
+            $saPartnerIds = [5335]; // Fallback: SA Officer shared account partner ID
+            $saAuthorNames = ['sa officer'];
+            try {
+                $saUsers = $this->odooService->execute('res.users', 'search_read', [[
+                    '|',
+                    ['login', '=', 'mkt.salesadmin@hartonorentcar.com'],
+                    ['name', 'ilike', 'SA Officer'],
+                ]], ['fields' => ['id', 'name', 'partner_id']]);
+                foreach ($saUsers as $u) {
+                    if (!empty($u['partner_id'][0])) {
+                        $saPartnerIds[] = (int)$u['partner_id'][0];
+                    }
+                    if (!empty($u['partner_id'][1])) {
+                        $saAuthorNames[] = mb_strtolower(trim((string)$u['partner_id'][1]));
+                    }
+                }
+
+                $saEmployees = $this->odooService->execute('hr.employee', 'search_read', [[
+                    ['department_id.name', 'ilike', 'Sales Admin'],
+                ]], ['fields' => ['name', 'work_contact_id']]);
+                foreach ($saEmployees as $emp) {
+                    if (!empty($emp['name'])) {
+                        $saAuthorNames[] = mb_strtolower(trim((string)$emp['name']));
+                    }
+                    if (!empty($emp['work_contact_id'][0])) {
+                        $saPartnerIds[] = (int)$emp['work_contact_id'][0];
+                    }
+                    if (!empty($emp['work_contact_id'][1])) {
+                        $saAuthorNames[] = mb_strtolower(trim((string)$emp['work_contact_id'][1]));
+                    }
+                }
+            } catch (\Exception $e) {
+                Log::warning('Resolve SA author list failed: ' . $e->getMessage());
+            }
+            $saPartnerIds = array_values(array_unique($saPartnerIds));
+            $saAuthorNames = array_values(array_unique($saAuthorNames));
+
             try {
                 $soIdChunks = array_chunk($targetSoIdsAll, 100);
                 foreach ($soIdChunks as $sChunk) {
@@ -364,17 +405,46 @@ class LorListSoService
                             ['message_type', 'in', ['comment', 'notification']],
                         ]
                     ], [
-                        'fields' => ['res_id', 'date', 'body'],
+                        'fields' => ['res_id', 'date', 'message_type', 'subtype_id', 'author_id', 'body'],
                         'order'  => 'date desc',
                     ]);
                     foreach ($allEtMsgs as $em) {
                         $soId = $em['res_id'];
-                        if (isset($etMsgMap[$soId])) continue; // Keep the latest matching memo
-                        $clean = trim(strip_tags($em['body']));
-                        if (preg_match('/(ET|terminate|CL|tgl\.tarik|amandemen|kerusakan|accident)/i', $clean) && stripos($clean, 'Invoice') === false) {
-                            $etDt = Carbon::parse($em['date'], 'UTC')->setTimezone('Asia/Jakarta');
-                            $etMsgMap[$soId] = $etDt->format('Y-m-d');
-                            $etMsgDatetimeMap[$soId] = $etDt->format('Y-m-d H:i:s');
+                        $rawHtml = (string)($em['body'] ?? '');
+                        $rawSpaced = preg_replace('/<\/(?:p|div|li|tr)>|<br\s*\/?>/i', ' ', $rawHtml);
+                        $clean = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($rawSpaced), ENT_QUOTES | ENT_HTML5, 'UTF-8')));
+
+                        if (!isset($etMsgMap[$soId])) {
+                            $isInvoiceNotif = (($em['message_type'] ?? '') === 'notification' && stripos($clean, 'Invoice') !== false)
+                                || preg_match('/^Invoice\s+[A-Z0-9\/-]+\s+paid/i', $clean);
+                            if (!$isInvoiceNotif && preg_match('/(?:\bET\b|\bterminate\b|\bCL\b|tgl\.?\s*tarik|amandemen|kerusakan|accident|stop\s+sewa)/i', $clean)) {
+                                $etDt = Carbon::parse($em['date'], 'UTC')->setTimezone('Asia/Jakarta');
+                                $etMsgMap[$soId] = $etDt->format('Y-m-d');
+                                $etMsgDatetimeMap[$soId] = $etDt->format('Y-m-d H:i:s');
+                            }
+                        }
+
+                        if (!isset($saLogNoteMap[$soId]) && ($em['message_type'] ?? '') === 'comment' && $clean !== '') {
+                            $subtypeId = is_array($em['subtype_id'] ?? null) ? (int)($em['subtype_id'][0] ?? 0) : 0;
+                            $subtypeName = is_array($em['subtype_id'] ?? null) ? strtolower(trim((string)($em['subtype_id'][1] ?? ''))) : '';
+                            $isNoteSubtype = ($subtypeId === 2) || ($subtypeName === 'note') || ($subtypeId === 0 && $subtypeName === '');
+
+                            $authorPid = is_array($em['author_id'] ?? null) ? (int)($em['author_id'][0] ?? 0) : 0;
+                            $authorName = is_array($em['author_id'] ?? null) ? trim((string)($em['author_id'][1] ?? '')) : '';
+                            $authorNameLower = mb_strtolower($authorName);
+
+                            $isSaAuthor = in_array($authorPid, $saPartnerIds, true)
+                                || ($authorNameLower !== '' && in_array($authorNameLower, $saAuthorNames, true))
+                                || str_contains($authorNameLower, 'sa officer');
+
+                            if ($isNoteSubtype && $isSaAuthor) {
+                                $noteDt = Carbon::parse($em['date'], 'UTC')->setTimezone('Asia/Jakarta');
+                                $saLogNoteMap[$soId] = [
+                                    'body'   => $clean,
+                                    'author' => $authorName !== '' ? $authorName : 'SA Officer',
+                                    'date'   => $noteDt->format('d/m/Y H:i'),
+                                ];
+                            }
                         }
                     }
                 }
@@ -691,11 +761,21 @@ class LorListSoService
                     ->where('is_printed', false)
                     ->delete();
             }
-            $isEtMessage = isset($etMsgMap[$order['id']]);
-            if ($isCurrentlyTerminated && ($isWriteDateInRange || $isActualEndInRange || !empty($chatterTerminate) || $isEtMessage)) {
-                $termDate = $etMsgMap[$order['id']]
+            $etMsgDate = $etMsgMap[$order['id']] ?? null;
+            $isEtMsgInRange = $etMsgDate !== null && $etMsgDate >= $dateFrom && $etMsgDate <= $dateTo;
+            $isActualEndRecent = empty($actualEnd) || ($actualEnd >= $terminationCutoff);
+
+            // Safeguard: block historical terminated SOs from re-entering TERMINATE merely because
+            // Odoo write_date changed on unrelated fields without any recent termination signal.
+            $hasValidTerminationSignal = $isActualEndInRange
+                || !empty($chatterTerminate)
+                || $isEtMsgInRange
+                || ($isWriteDateInRange && $isActualEndRecent);
+
+            if ($isCurrentlyTerminated && $hasValidTerminationSignal) {
+                $termDate = $etMsgDate
                     ?? (is_array($chatterTerminate) ? $chatterTerminate['date'] : null)
-                    ?? $updateDate;
+                    ?? ($isActualEndInRange ? $actualEnd : $updateDate);
                 $termDatetime = $etMsgDatetimeMap[$order['id']]
                     ?? (is_array($chatterTerminate) ? ($chatterTerminate['datetime'] ?? null) : null)
                     ?? $odooWriteDt;
@@ -719,6 +799,25 @@ class LorListSoService
                         'rbo'                    => $rbo,
                         'vehicle_year'           => $vehicleYear,
                     ];
+                }
+            } elseif ($isCurrentlyTerminated && !empty($actualEnd) && $actualEnd < $terminationCutoff && !$isEtMsgInRange && empty($chatterTerminate)) {
+                // Self-clean any stale/misclassified unprinted TERMINATE/FORCE_CLOSE row where both
+                // actual_end_rental AND the latest ET chatter memo are >31 days older than that item's order_date.
+                $staleTerms = LorSmdSoItem::where('so_number', $soName)
+                    ->whereIn('transaction_type', ['TERMINATE', 'FORCE_CLOSE'])
+                    ->where('is_printed', false)
+                    ->get();
+                foreach ($staleTerms as $st) {
+                    $itemOrderDateStr = $st->order_date?->format('Y-m-d');
+                    if (!$itemOrderDateStr) {
+                        continue;
+                    }
+                    $itemCutoff = Carbon::parse($itemOrderDateStr)->subDays(31)->format('Y-m-d');
+                    $isItemActualAncient = $actualEnd < $itemCutoff;
+                    $isItemEtAncient = $etMsgDate === null || $etMsgDate < $itemCutoff;
+                    if ($isItemActualAncient && $isItemEtAncient) {
+                        $st->delete();
+                    }
                 }
             }
 
@@ -840,8 +939,11 @@ class LorListSoService
                     ->delete();
             }
 
+            $saLogNote = $saLogNoteMap[$order['id']] ?? null;
+
             foreach ($eventsToSave as $event) {
                 $transType = $event['transaction_type'];
+                $isTermType = $transType === 'TERMINATE';
 
                 // Check for an unprinted record first; otherwise compare against the latest printed record
                 $existingQuery = LorSmdSoItem::where('so_number', $soName)
@@ -850,6 +952,14 @@ class LorListSoService
                 $unprinted = (clone $existingQuery)->where('is_printed', false)->latest('id')->first();
 
                 if ($unprinted) {
+                    $rawExtra = [
+                        'vehicle_year' => $event['vehicle_year'] ?? $vehicleYear,
+                    ];
+                    if ($isTermType) {
+                        $rawExtra['sa_log_note'] = $saLogNote['body'] ?? null;
+                        $rawExtra['sa_log_note_author'] = $saLogNote['author'] ?? null;
+                        $rawExtra['sa_log_note_date'] = $saLogNote['date'] ?? null;
+                    }
                     $unprinted->update([
                         'rental_type'            => $rentalType,
                         'transaction_type'       => $transType,
@@ -874,9 +984,7 @@ class LorListSoService
                         'area'                   => $area,
                         'rbo'                    => ($rbo !== '-') ? $rbo : $unprinted->rbo,
                         'source_doc'             => $sourceDoc,
-                        'raw_odoo_data'          => array_merge($unprinted->raw_odoo_data ?? [], [
-                            'vehicle_year' => $event['vehicle_year'] ?? $vehicleYear,
-                        ]),
+                        'raw_odoo_data'          => array_merge($unprinted->raw_odoo_data ?? [], $rawExtra),
                     ]);
                     $updatedCount++;
                     continue;
@@ -886,6 +994,15 @@ class LorListSoService
                 if ($printed && !$this->shouldRequeuePrintedItem($printed, $event, $odooWriteDt, $reservedLot, $rbo)) {
                     // Already printed with no newer confirmation or core mutation
                     continue;
+                }
+
+                $rawCreate = [
+                    'vehicle_year' => $event['vehicle_year'] ?? $vehicleYear,
+                ];
+                if ($isTermType) {
+                    $rawCreate['sa_log_note'] = $saLogNote['body'] ?? null;
+                    $rawCreate['sa_log_note_author'] = $saLogNote['author'] ?? null;
+                    $rawCreate['sa_log_note_date'] = $saLogNote['date'] ?? null;
                 }
 
                 // Create a distinct new unprinted row (first time or post-print re-confirmation/update)
@@ -918,9 +1035,7 @@ class LorListSoService
                         'tags'                   => $salesperson,
                         'source_doc'             => $sourceDoc,
                         'is_printed'             => false,
-                    'raw_odoo_data'          => [
-                        'vehicle_year' => $event['vehicle_year'] ?? $vehicleYear,
-                    ],
+                    'raw_odoo_data'          => $rawCreate,
                 ]);
                 $newCount++;
             }
@@ -933,6 +1048,15 @@ class LorListSoService
                     ->get();
 
                 foreach ($unprintedItems as $unprintedItem) {
+                    $rawRefresh = [
+                        'vehicle_year'    => $vehicleYear,
+                        'odoo_write_date' => $order['write_date'] ?? null,
+                    ];
+                    if ($unprintedItem->transaction_type === 'TERMINATE') {
+                        $rawRefresh['sa_log_note'] = $saLogNote['body'] ?? null;
+                        $rawRefresh['sa_log_note_author'] = $saLogNote['author'] ?? null;
+                        $rawRefresh['sa_log_note_date'] = $saLogNote['date'] ?? null;
+                    }
                     $unprintedItem->update([
                         'rental_type'     => $rentalType,
                         'sales_team'      => $teamName ?: $unprintedItem->sales_team,
@@ -949,10 +1073,7 @@ class LorListSoService
                         'duration_months' => $durationMonths ?: $unprintedItem->duration_months,
                         'start_date'      => $startDate ?: $unprintedItem->start_date,
                         'end_date'        => $endDate ?: $unprintedItem->end_date,
-                        'raw_odoo_data'   => array_merge($unprintedItem->raw_odoo_data ?? [], [
-                            'vehicle_year'    => $vehicleYear,
-                            'odoo_write_date' => $order['write_date'] ?? null,
-                        ]),
+                        'raw_odoo_data'   => array_merge($unprintedItem->raw_odoo_data ?? [], $rawRefresh),
                     ]);
                     $updatedCount++;
                 }
