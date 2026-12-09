@@ -20,7 +20,7 @@ services:
     environment:
       - APP_NAME=SDP_Dashboard
       - APP_ENV=production
-      - APP_DEBUG=true
+      - APP_DEBUG=false
       - APP_URL=https://sdp-dashboard.hartonomotor-group.com
       - DB_CONNECTION=mysql
       - DB_HOST=mysql
