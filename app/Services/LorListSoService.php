@@ -213,10 +213,10 @@ class LorListSoService
             return ['synced' => 0, 'new' => 0, 'updated' => 0];
         }
 
-        // Safe fields confirmed to exist on sale.order
+        // Safe fields confirmed to exist on sale.order (NOTE: duration_days & remaining_hours must NOT be batch-read due to Odoo singleton compute)
         $fields = [
             'id', 'name', 'state', 'client_order_ref', 'partner_id', 'date_order',
-            'user_id', 'team_id', 'rental_type', 'rental_status',
+            'user_id', 'team_id', 'rental_type', 'duration_uom_type', 'rental_status',
             'actual_start_rental', 'actual_end_rental', 'rental_start_date',
             'rental_return_date', 'initial_end_date', 'is_terminate', 'is_force_close', 'is_extended', 'is_tender',
             'is_switch_customer', 'order_line', 'amount_total', 'origin', 'write_date',
@@ -652,15 +652,26 @@ class LorListSoService
                     }
                 }
 
-                // Untaxed Amount tracking (Detects price changes in order lines)
+                // Untaxed Amount tracking (Capture earliest old_untaxed -> latest new_untaxed across same-window edits)
                 if (stripos($m['field'], 'Untaxed Amount') !== false && !empty($m['old_float']) && !empty($m['new_float'])) {
-                    if (!$chatterPrice || ($mDt && $mDt >= ($chatterPrice['datetime'] ?? ''))) {
+                    if (!$chatterPrice) {
                         $chatterPrice = [
-                            'old_untaxed' => (float)$m['old_float'],
-                            'new_untaxed' => (float)$m['new_float'],
-                            'date'        => $m['date'],
-                            'datetime'    => $mDt,
+                            'old_untaxed'    => (float)$m['old_float'],
+                            'new_untaxed'    => (float)$m['new_float'],
+                            'date'           => $m['date'],
+                            'first_datetime' => $mDt,
+                            'datetime'       => $mDt,
                         ];
+                    } else {
+                        if ($mDt && (!($chatterPrice['first_datetime'] ?? null) || $mDt < $chatterPrice['first_datetime'])) {
+                            $chatterPrice['old_untaxed'] = (float)$m['old_float'];
+                            $chatterPrice['first_datetime'] = $mDt;
+                        }
+                        if ($mDt && (!($chatterPrice['datetime'] ?? null) || $mDt >= $chatterPrice['datetime'])) {
+                            $chatterPrice['new_untaxed'] = (float)$m['new_float'];
+                            $chatterPrice['date'] = $m['date'];
+                            $chatterPrice['datetime'] = $mDt;
+                        }
                     }
                 }
 
@@ -826,18 +837,62 @@ class LorListSoService
             $hasUntaxedChangeEvent = !empty($chatterPrice) && ($chatterPrice['old_untaxed'] != $chatterPrice['new_untaxed']);
 
             if ($hasExtendEvent && $hasUntaxedChangeEvent) {
-                // Check if monthly rate changed or remained constant
+                $oldUntaxed = (float) $chatterPrice['old_untaxed'];
+                $newUntaxed = (float) $chatterPrice['new_untaxed'];
+                $isRateUnchanged = false;
+
+                // Case 1: Both old & new Odoo subtotals are clean billing-month multiples of the current duration_price
+                // (e.g. migrated Rentcar->Odoo contracts like 19 -> 20 Odoo months on a 36-month contract).
+                if ($durationPrice > 0) {
+                    $oldBillingUnits = $oldUntaxed / $durationPrice;
+                    $newBillingUnits = $newUntaxed / $durationPrice;
+                    if (
+                        $oldBillingUnits >= 0.9
+                        && $newBillingUnits >= 0.9
+                        && abs($oldBillingUnits - round($oldBillingUnits)) <= 0.02
+                        && abs($newBillingUnits - round($newBillingUnits)) <= 0.02
+                    ) {
+                        $isRateUnchanged = true;
+                    }
+                }
+
+                // Case 2: Compute rate per Odoo-billed month (offsetting any pre-Odoo migrated months so
+                // genuine rate changes on migrated contracts still calculate the true previous monthly rate).
                 $sCarbon = Carbon::parse($startDate);
                 $oldECarbon = Carbon::parse($chatterExtend['old_end'] ?? $this->parseOdooDate($order['initial_end_date']) ?? $endDate)->addDay();
                 $newECarbon = Carbon::parse($chatterExtend['new_end'] ?? $endDate)->addDay();
                 $oldM = max(1, (int) round($sCarbon->diffInMonths($oldECarbon)));
                 $newM = max(1, (int) round($sCarbon->diffInMonths($newECarbon)));
 
-                $calcOldRate = round($chatterPrice['old_untaxed'] / $oldM);
-                $calcNewRate = round($chatterPrice['new_untaxed'] / $newM);
+                $missingPreOdooMonths = 0.0;
+                if ($rentalType === 'SUBSCRIPTION' && $durationPrice > 0 && $newM > 1) {
+                    $odooUnitsNew = $newUntaxed / $durationPrice;
+                    if ($odooUnitsNew >= 0.9 && $odooUnitsNew < ($newM - 0.5)) {
+                        $missingPreOdooMonths = max(0.0, $newM - $odooUnitsNew);
+                    }
+                }
+
+                $effOldM = max(1.0, $oldM - $missingPreOdooMonths);
+                $effNewM = max(1.0, $newM - $missingPreOdooMonths);
+
+                $calcOldRate = round($oldUntaxed / $effOldM);
+                $calcNewRate = round($newUntaxed / $effNewM);
+
+                // Also check against prorate fractional months if contract length changed non-integers at constant rate
+                if (!$isRateUnchanged && $durationPrice > 0) {
+                    $oldFloatM = max(0.25, (float) $sCarbon->floatDiffInMonths($oldECarbon) - $missingPreOdooMonths);
+                    $prorateOldRate = round($oldUntaxed / $oldFloatM);
+                    if (abs($prorateOldRate - $durationPrice) <= ($durationPrice * 0.01)) {
+                        $isRateUnchanged = true;
+                    }
+                }
 
                 // If monthly rates differ by more than 1%, it is EXTEND & UPDATE PRICE
-                if (abs($calcOldRate - $calcNewRate) > ($calcNewRate * 0.01)) {
+                if (!$isRateUnchanged && abs($calcOldRate - $calcNewRate) > ($calcNewRate * 0.01)) {
+                    LorSmdSoItem::where('so_number', $soName)
+                        ->where('transaction_type', 'EXTEND')
+                        ->where('is_printed', false)
+                        ->delete();
                     $eventsToSave[] = [
                         'transaction_type'       => 'EXTEND_UPDATE_PRICE',
                         'order_date'             => $chatterExtend['date'] ?? $chatterPrice['date'] ?? $updateDate,
@@ -855,7 +910,11 @@ class LorListSoService
                         'vehicle_year'           => $vehicleYear,
                     ];
                 } else {
-                    // EXTEND ONLY (Monthly rate stayed constant, like SO 846!)
+                    // EXTEND ONLY (Monthly rate stayed constant, like SO 846 or migrated contracts)
+                    LorSmdSoItem::where('so_number', $soName)
+                        ->where('transaction_type', 'EXTEND_UPDATE_PRICE')
+                        ->where('is_printed', false)
+                        ->delete();
                     $eventsToSave[] = [
                         'transaction_type'       => 'EXTEND',
                         'order_date'             => $chatterExtend['date'] ?? $updateDate,
@@ -940,10 +999,14 @@ class LorListSoService
             }
 
             $saLogNote = $saLogNoteMap[$order['id']] ?? null;
+            $resolvedConfirmDuration = null;
 
             foreach ($eventsToSave as $event) {
                 $transType = $event['transaction_type'];
                 $isTermType = $transType === 'TERMINATE';
+                $eventDuration = ($rentalType === 'REGULER' && $transType === 'RESERVED')
+                    ? ($resolvedConfirmDuration ??= $this->resolveConfirmRegulerDuration($order, $durationMonths))
+                    : $durationMonths;
 
                 // Check for an unprinted record first; otherwise compare against the latest printed record
                 $existingQuery = LorSmdSoItem::where('so_number', $soName)
@@ -967,7 +1030,7 @@ class LorListSoService
                         'salesperson'            => $salesperson,
                         'customer_code'          => $customerCode,
                         'customer_name'          => $customerName,
-                        'duration_months'        => $durationMonths,
+                        'duration_months'        => $eventDuration,
                         'order_date'             => $event['order_date'] ?? $orderDate,
                         'start_date'             => $event['start_date'],
                         'end_date'               => $event['end_date'],
@@ -1014,7 +1077,7 @@ class LorListSoService
                         'salesperson'            => $salesperson,
                         'customer_code'          => $customerCode,
                         'customer_name'          => $customerName,
-                        'duration_months'        => $durationMonths,
+                        'duration_months'        => $eventDuration,
                         'order_date'             => $event['order_date'] ?? $orderDate,
                         'start_date'             => $event['start_date'],
                         'end_date'               => $event['end_date'],
@@ -1057,6 +1120,9 @@ class LorListSoService
                         $rawRefresh['sa_log_note_author'] = $saLogNote['author'] ?? null;
                         $rawRefresh['sa_log_note_date'] = $saLogNote['date'] ?? null;
                     }
+                    $itemDuration = ($rentalType === 'REGULER' && $unprintedItem->transaction_type === 'RESERVED')
+                        ? ($resolvedConfirmDuration ??= $this->resolveConfirmRegulerDuration($order, $durationMonths))
+                        : $durationMonths;
                     $unprintedItem->update([
                         'rental_type'     => $rentalType,
                         'sales_team'      => $teamName ?: $unprintedItem->sales_team,
@@ -1070,7 +1136,7 @@ class LorListSoService
                         'rbo'             => ($rbo !== '-') ? $rbo : $unprintedItem->rbo,
                         'duration_price'  => $durationPrice ?: $unprintedItem->duration_price,
                         'total_price'     => $totalPrice ?: $unprintedItem->total_price,
-                        'duration_months' => $durationMonths ?: $unprintedItem->duration_months,
+                        'duration_months' => $itemDuration ?: $unprintedItem->duration_months,
                         'start_date'      => $startDate ?: $unprintedItem->start_date,
                         'end_date'        => $endDate ?: $unprintedItem->end_date,
                         'raw_odoo_data'   => array_merge($unprintedItem->raw_odoo_data ?? [], $rawRefresh),
@@ -1605,6 +1671,49 @@ class LorListSoService
             Log::warning('findPreviousSwitchedOrder failed for ' . ($order['name'] ?? '') . ': ' . $e->getMessage());
             return null;
         }
+    }
+
+    /**
+     * Resolve SO CONFIRM REGULER duration from Odoo's Duration fields (duration_days, remaining_hours, duration_uom_type)
+     * rather than subtracting rental_start -> rental_return hours.
+     * Note: duration_days / remaining_hours MUST be read 1 record at a time because Odoo's hrc_invoice._compute_duration()
+     * throws ValueError on multi-record reads.
+     */
+    protected function resolveConfirmRegulerDuration(array $order, ?string $fallback): ?string
+    {
+        $orderId = $order['id'] ?? null;
+        if (empty($orderId)) {
+            return $fallback;
+        }
+
+        try {
+            $res = $this->odooService->execute('sale.order', 'read', [[(int) $orderId], ['duration_days', 'remaining_hours', 'duration_uom_type']]);
+            $rec = is_array($res) && !empty($res[0]) ? $res[0] : null;
+            if (!$rec) {
+                return $fallback;
+            }
+
+            $days = (int) ($rec['duration_days'] ?? 0);
+            $remHours = (int) ($rec['remaining_hours'] ?? 0);
+            $uom = strtolower((string) ($rec['duration_uom_type'] ?? ($order['duration_uom_type'] ?? '')));
+
+            if ($uom === 'hourly' && $days === 0 && $remHours > 0) {
+                return "{$remHours} jam";
+            }
+            if ($days > 0 && $remHours > 0) {
+                return "{$days} hari {$remHours} jam";
+            }
+            if ($days > 0) {
+                return "{$days} hari";
+            }
+            if ($remHours > 0) {
+                return "{$remHours} jam";
+            }
+        } catch (\Exception $e) {
+            Log::warning('resolveConfirmRegulerDuration failed for ' . ($order['name'] ?? $orderId) . ': ' . $e->getMessage());
+        }
+
+        return $fallback;
     }
 
     /**
