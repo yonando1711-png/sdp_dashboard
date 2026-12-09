@@ -349,7 +349,37 @@ class DashboardController extends Controller
         $searchQuery = $request->query('q');
         
         $query = $this->buildFilterQuery($inventory, $category, $sub, $searchQuery);
-        $items = $query->limit(5000)->get();
+        $items = $query->select([
+            'id',
+            'lot_number',
+            'product',
+            'internal_reference',
+            'engine_number',
+            'year',
+            'vendor_unit',
+            'location',
+            'on_hand_quantity',
+            'is_vendor_rent',
+            'current_customer',
+            'last_customer',
+            'warehouse',
+            'sales_team',
+            'rental_id',
+            'rental_type',
+            'contract_ref',
+            'actual_start_rental',
+            'actual_end_rental',
+            'vehicle_role',
+            'linked_vehicle',
+            'in_stock',
+            'purchase_date',
+            'repair_order_name',
+            'repair_schedule_date',
+            'repair_service_type',
+            'repair_vendor',
+            'repair_odometer',
+            'repair_estimation_end',
+        ])->limit(5000)->get();
         
         // Filter Options Data
         $locations = Item::select('location')->distinct()->orderBy('location')->pluck('location');
@@ -558,8 +588,25 @@ class DashboardController extends Controller
 
     public function rentalPairs()
     {
-        // Get all items not sold for the active branch scope
-        $items = Item::forUserBranch()->where('is_sold', false)->whereNotNull('rental_id')->where('rental_id', '!=', '')->get();
+        // Get all items not sold for the active branch scope (only columns rendered in rental_pairs view)
+        $items = Item::forUserBranch()
+            ->where('is_sold', false)
+            ->whereNotNull('rental_id')
+            ->where('rental_id', '!=', '')
+            ->select([
+                'id',
+                'rental_id',
+                'vehicle_role',
+                'rental_type',
+                'lot_number',
+                'product',
+                'internal_reference',
+                'location',
+                'purchase_date',
+                'on_hand_quantity',
+                'in_stock',
+            ])
+            ->get();
         // Group by rental_id
         $grouped = $items->groupBy('rental_id');
         
@@ -632,20 +679,42 @@ class DashboardController extends Controller
             $inventory->applyAdvancedFilters($query, $filters);
         }
 
-        // Apply sorting
-        $sortCol = $request->input('sortCol', 'id');
-        $sortAsc = $request->input('sortAsc', true);
+        // Apply sorting (allowlisted columns only)
+        $sortCol = InventoryService::sanitizeSortColumn($request->input('sortCol', 'id'), 'id');
+        $sortAsc = filter_var($request->input('sortAsc', true), FILTER_VALIDATE_BOOLEAN);
         $direction = $sortAsc ? 'asc' : 'desc';
+        $query->orderBy($sortCol, $direction);
 
-        if ($sortCol === 'status') {
-             $query->orderBy('rental_id', $direction);
-        } else {
-             $query->orderBy($sortCol, $direction);
-        }
-
-        // Pagination
-        $perPage = $request->input('perPage', 50);
-        $items = $query->paginate($perPage);
+        // Pagination (select only rendered/sorted columns so sensitive fields stay out of JSON payload)
+        $perPage = max(1, min(500, (int) $request->input('perPage', 50)));
+        $items = $query->select([
+            'id',
+            'lot_number',
+            'product',
+            'internal_reference',
+            'engine_number',
+            'location',
+            'on_hand_quantity',
+            'rental_type',
+            'is_vendor_rent',
+            'current_customer',
+            'warehouse',
+            'rental_id',
+            'rental_id_count',
+            'contract_ref',
+            'actual_start_rental',
+            'actual_end_rental',
+            'vehicle_role',
+            'linked_vehicle',
+            'in_stock',
+            'purchase_date',
+            'repair_order_name',
+            'repair_schedule_date',
+            'repair_service_type',
+            'repair_vendor',
+            'repair_odometer',
+            'repair_estimation_end',
+        ])->paginate($perPage);
 
         return response()->json($items);
     }
@@ -659,8 +728,8 @@ class DashboardController extends Controller
             $filters = json_decode($filters, true) ?? [];
         }
         
-        // Handle sorting from request
-        $sortCol = $request->input('sortCol', 'lot_number');
+        // Handle sorting from request (allowlisted columns only)
+        $sortCol = InventoryService::sanitizeSortColumn($request->input('sortCol', 'lot_number'), 'lot_number');
         $sortAsc = filter_var($request->input('sortAsc', true), FILTER_VALIDATE_BOOLEAN);
         
         $filename = 'total_stock_' . now()->format('Ymd_His') . '.xlsx';
@@ -676,6 +745,14 @@ class DashboardController extends Controller
      */
     public function repairHistory(string $lotNumber)
     {
+        if (!Item::forUserBranch()->where('lot_number', $lotNumber)->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthorized: Vehicle does not belong to your active branch scope.',
+                'data' => [],
+            ], 403);
+        }
+
         try {
             $odoo = new \App\Services\OdooService();
             $result = $odoo->fetchRepairHistory($lotNumber);
@@ -695,6 +772,14 @@ class DashboardController extends Controller
      */
     public function traceabilityReport(string $lotNumber)
     {
+        if (!Item::forUserBranch()->where('lot_number', $lotNumber)->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthorized: Vehicle does not belong to your active branch scope.',
+                'data' => [],
+            ], 403);
+        }
+
         try {
             $odoo = new \App\Services\OdooService();
             $result = $odoo->fetchTraceabilityReport($lotNumber);

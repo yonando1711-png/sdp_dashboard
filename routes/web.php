@@ -83,26 +83,24 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/lor', [LorController::class, 'index'])->name('lor.index');
         Route::get('/lor/export', [LorController::class, 'export'])->name('lor.export');
         Route::get('/lor/full-history', [LorController::class, 'getFullHistory'])->name('lor.full-history');
-        Route::post('/lor/auth', [LorController::class, 'authenticate'])->middleware('throttle:10,1')->name('lor.auth');
-        Route::post('/settings/lor', [LorController::class, 'updatePassword'])->name('lor.settings.update');
+        Route::post('/lor/auth', [LorController::class, 'authenticate'])->middleware('throttle:lor-auth')->name('lor.auth');
+        Route::post('/settings/lor', [LorController::class, 'updatePassword'])->middleware(CheckItAdmin::class)->name('lor.settings.update');
         Route::get('/lor/rental-details', [LorController::class, 'getRentalDetails'])->name('lor.rental-details');
     });
 
     // CRM Routes (Protected by Menu Permission & Secondary Password)
     Route::middleware([CheckMenuPermission::class . ':crm'])->group(function () {
         Route::get('/crm', [CrmController::class, 'index'])->name('crm.index');
-        Route::post('/crm/auth', [CrmController::class, 'authenticate'])->middleware('throttle:10,1')->name('crm.auth');
-        Route::get('/settings/crm', [CrmController::class, 'settings'])->name('crm.settings');
-        Route::post('/settings/crm', [CrmController::class, 'updatePassword'])->name('crm.settings.update');
+        Route::post('/crm/auth', [CrmController::class, 'authenticate'])->middleware('throttle:crm-auth')->name('crm.auth');
+        Route::get('/settings/crm', [CrmController::class, 'settings'])->middleware(CheckItAdmin::class)->name('crm.settings');
+        Route::post('/settings/crm', [CrmController::class, 'updatePassword'])->middleware(CheckItAdmin::class)->name('crm.settings.update');
     });
 
     // Surat Kuasa Routes (Protected by Menu Permission & Secondary Password)
     Route::middleware([CheckMenuPermission::class . ':surat-kuasa'])->group(function () {
         Route::get('/surat-kuasa', [SuratKuasaController::class, 'index'])->name('surat-kuasa.index');
         Route::get('/surat-kuasa/report', [SuratKuasaController::class, 'report'])->name('surat-kuasa.report');
-        Route::delete('/surat-kuasa/report/{id}', [SuratKuasaController::class, 'deleteLog'])->name('surat-kuasa.report.delete');
-        Route::post('/surat-kuasa/report/clear-all', [SuratKuasaController::class, 'clearAllLogs'])->name('surat-kuasa.report.clear-all');
-        Route::post('/surat-kuasa/auth', [SuratKuasaController::class, 'authenticate'])->middleware('throttle:10,1')->name('surat-kuasa.auth');
+        Route::post('/surat-kuasa/auth', [SuratKuasaController::class, 'authenticate'])->middleware('throttle:surat-kuasa-auth')->name('surat-kuasa.auth');
         Route::post('/surat-kuasa/sync-odoo', [SuratKuasaController::class, 'syncOdooData'])->name('surat-kuasa.sync-odoo');
         Route::post('/surat-kuasa/fast-sync', [SuratKuasaController::class, 'fastSync'])->name('surat-kuasa.fast-sync');
         Route::get('/surat-kuasa/print/{id}', [SuratKuasaController::class, 'print'])->name('surat-kuasa.print');
@@ -111,22 +109,26 @@ Route::middleware(['auth'])->group(function () {
         Route::post('/surat-kuasa/email/{id}', [SuratKuasaController::class, 'sendEmail'])->name('surat-kuasa.send-email');
         Route::post('/surat-kuasa/test-email', [SuratKuasaController::class, 'testEmail'])->name('surat-kuasa.test-email');
         Route::get('/surat-kuasa/export', [SuratKuasaController::class, 'export'])->name('surat-kuasa.export');
-        Route::post('/settings/surat-kuasa-password', [SuratKuasaController::class, 'updatePassword'])->name('surat-kuasa.settings.update');
-        // IT Admin: Reset auto_sk_sent flag to allow re-processing by scheduler
-        Route::post('/surat-kuasa/reset-auto-flag/{id}', [SuratKuasaController::class, 'resetAutoFlag'])->name('surat-kuasa.reset-auto-flag');
-        // IT Admin: System & Automation Debug Logs
-        Route::get('/surat-kuasa/logs', [SuratKuasaController::class, 'systemLogs'])->name('surat-kuasa.logs');
-        Route::delete('/surat-kuasa/logs/clear', [SuratKuasaController::class, 'clearSystemLogs'])->name('surat-kuasa.logs.clear');
-        Route::delete('/surat-kuasa/logs/{id}', [SuratKuasaController::class, 'deleteSystemLog'])->name('surat-kuasa.logs.delete');
+
+        // IT Admin Only: Surat Kuasa password, log deletion, auto-flag reset, and system logs
+        Route::middleware([CheckItAdmin::class])->group(function () {
+            Route::delete('/surat-kuasa/report/{id}', [SuratKuasaController::class, 'deleteLog'])->name('surat-kuasa.report.delete');
+            Route::post('/surat-kuasa/report/clear-all', [SuratKuasaController::class, 'clearAllLogs'])->name('surat-kuasa.report.clear-all');
+            Route::post('/settings/surat-kuasa-password', [SuratKuasaController::class, 'updatePassword'])->name('surat-kuasa.settings.update');
+            Route::post('/surat-kuasa/reset-auto-flag/{id}', [SuratKuasaController::class, 'resetAutoFlag'])->name('surat-kuasa.reset-auto-flag');
+            Route::get('/surat-kuasa/logs', [SuratKuasaController::class, 'systemLogs'])->name('surat-kuasa.logs');
+            Route::delete('/surat-kuasa/logs/clear', [SuratKuasaController::class, 'clearSystemLogs'])->name('surat-kuasa.logs.clear');
+            Route::delete('/surat-kuasa/logs/{id}', [SuratKuasaController::class, 'deleteSystemLog'])->name('surat-kuasa.logs.delete');
+        });
     });
 
     // Disposal Fleet Lifecycle Module Routes (Protected by permission and secondary auth)
     Route::middleware([CheckMenuPermission::class . ':disposal'])->group(function () {
         Route::get('/disposal', [DisposalController::class, 'index'])->name('disposal.index');
-        Route::post('/disposal/auth', [DisposalController::class, 'authenticate'])->middleware('throttle:10,1')->name('disposal.auth');
+        Route::post('/disposal/auth', [DisposalController::class, 'authenticate'])->middleware('throttle:disposal-auth')->name('disposal.auth');
         Route::get('/disposal/export', [DisposalController::class, 'export'])->name('disposal.export');
         Route::post('/disposal/sync', [DisposalController::class, 'sync'])->name('disposal.sync');
-        Route::post('/settings/disposal-password', [DisposalController::class, 'updatePassword'])->name('disposal.settings.update');
+        Route::post('/settings/disposal-password', [DisposalController::class, 'updatePassword'])->middleware(CheckItAdmin::class)->name('disposal.settings.update');
     });
 
     // Warehouse Module Routes (Strictly permitted via menu_permissions: history-mobil)

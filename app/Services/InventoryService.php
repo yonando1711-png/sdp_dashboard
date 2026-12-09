@@ -8,6 +8,62 @@ use Illuminate\Database\Eloquent\Builder;
 
 class InventoryService
 {
+    public const ALLOWED_FILTER_FIELDS = [
+        'lot_number',
+        'product',
+        'internal_reference',
+        'engine_number',
+        'year',
+        'vendor_unit',
+        'location',
+        'on_hand_quantity',
+        'is_vendor_rent',
+        'current_customer',
+        'warehouse',
+        'sales_team',
+        'rental_id',
+        'rental_id_count',
+        'rental_type',
+        'contract_ref',
+        'actual_start_rental',
+        'actual_end_rental',
+        'vehicle_role',
+        'linked_vehicle',
+        'in_stock',
+        'purchase_date',
+        'repair_order_name',
+        'repair_schedule_date',
+        'repair_service_type',
+        'repair_vendor',
+        'repair_odometer',
+        'repair_estimation_end',
+    ];
+
+    public const ALLOWED_FILTER_OPERATORS = [
+        'contains',
+        'not_contains',
+        'starts_with',
+        'ends_with',
+        'is_empty',
+        'is_not_empty',
+        '=',
+        '!=',
+        '>',
+        '<',
+        '>=',
+        '<=',
+    ];
+
+    public static function sanitizeSortColumn(?string $sortCol, string $default = 'id'): string
+    {
+        if ($sortCol === 'status') {
+            return 'rental_id';
+        }
+        if ($sortCol === 'id' || in_array($sortCol, self::ALLOWED_FILTER_FIELDS, true)) {
+            return $sortCol;
+        }
+        return $default;
+    }
     /**
      * Determine if an item is an Original unit in a rental pair.
      * Criteria: Lot number matches the Reserved Lot number.
@@ -265,6 +321,14 @@ class InventoryService
                  }
             }
             
+            return $query;
+        }
+
+        if (!in_array($field, self::ALLOWED_FILTER_FIELDS, true)) {
+            return $query;
+        }
+
+        if (!in_array($op, self::ALLOWED_FILTER_OPERATORS, true)) {
             return $query;
         }
 
