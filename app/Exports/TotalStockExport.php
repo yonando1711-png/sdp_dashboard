@@ -33,11 +33,8 @@ class TotalStockExport implements FromQuery, WithHeadings, WithMapping, ShouldAu
         }
 
         $direction = $this->sortAsc ? 'asc' : 'desc';
-        if ($this->sortCol === 'status') {
-            $query->orderBy('rental_id', $direction);
-        } else {
-            $query->orderBy($this->sortCol, $direction);
-        }
+        $sortCol = InventoryService::sanitizeSortColumn($this->sortCol, 'id');
+        $query->orderBy($sortCol, $direction);
 
         return $query;
     }
