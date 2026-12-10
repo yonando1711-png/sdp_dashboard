@@ -447,7 +447,7 @@
                     <th style="width: 65px;">UPDATE DATE</th>
                     <th>CUSTOMER</th>
                     <th style="width: 70px;">ACTUAL END</th>
-                    <th style="width: 80px;">TGL END SBLMNYA</th>
+                    <th style="width: 80px;">ACTUAL END SBLMNYA</th>
                     <th style="width: 85px;">DURATION PRICE</th>
                     <th style="width: 90px;">DURATION PRICE SBLMNYA</th>
                     <th style="width: 65px;">RESERVED LOT</th>
@@ -584,12 +584,12 @@
                     <th style="width: 80px;">NO SO</th>
                     <th style="width: 65px;">UPDATE DATE</th>
                     <th>CUSTOMER</th>
-                    <th style="width: 65px;">TGL START</th>
-                    <th style="width: 65px;">TGL END</th>
+                    <th style="width: 65px;">ACTUAL START</th>
+                    <th style="width: 65px;">ACTUAL END</th>
                     <th style="width: 70px;">RESERVED LOT</th>
                     <th style="width: 85px;">SUPERSEEDED SO</th>
                     <th>PREVIOUS CUSTOMER</th>
-                    <th style="width: 80px;">TGL END PREV CUST</th>
+                    <th style="width: 80px;">ACTUAL END PREV CUST</th>
                     <th style="width: 80px;">SOURCE DOKUMEN</th>
                 </tr>
             </thead>
@@ -606,6 +606,70 @@
                     <td class="text-center" style="font-weight: bold;">{{ $item->previous_so ?? '-' }}</td>
                     <td>{{ $item->previous_customer ?? '-' }}</td>
                     <td class="text-center">{{ $item->previous_end_date_cust ? \Carbon\Carbon::parse($item->previous_end_date_cust)->format('d/m/Y') : '-' }}</td>
+                    <td class="text-center">{{ $item->source_doc ?? '-' }}</td>
+                </tr>
+                @endforeach
+            </tbody>
+        </table>
+    </div>
+    @endif
+
+    {{-- ======================================================== --}}
+    {{-- 6. REVISI                                                --}}
+    {{-- ======================================================== --}}
+    @if(!empty($revisi) && $revisi->isNotEmpty())
+    <div class="section-page {{ $renderedSections > 0 ? 'page-break' : '' }}">
+        @php $renderedSections++; @endphp
+        <div class="header-title-box">
+            <span class="header-title">SALES ORDER LIST</span>
+            @if(!empty($duplicate_count) && $duplicate_count > 0)
+                <div class="duplikat-badge">DUPLIKAT {{ $duplicate_count }}</div>
+            @endif
+        </div>
+
+        <div class="meta-info">
+            <table class="meta-table">
+                <tr>
+                    <td style="width: 130px;"><strong>SALES TEAM</strong></td>
+                    <td style="width: 280px;">: {{ $sales_team ?? 'ALL TEAMS' }}</td>
+                    <td style="width: 130px;"><strong>BATCH NO</strong></td>
+                    <td>: {{ $batch->batch_no ?? '-' }}</td>
+                </tr>
+                <tr>
+                    <td><strong>TANGGAL CETAK</strong></td>
+                    <td>: {{ $printed_at ?? date('d/m/Y H:i') }} WIB</td>
+                    <td><strong>DICETAK OLEH</strong></td>
+                    <td>: {{ $batch->printed_by_name ?? auth()->user()->name ?? '-' }}</td>
+                </tr>
+            </table>
+        </div>
+
+        <div class="section-header">JENIS TRANSAKSI: REVISI</div>
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th style="width: 22px;">NO</th>
+                    <th style="width: 80px;">NO SO</th>
+                    <th style="width: 65px;">UPDATE DATE</th>
+                    <th>CUST</th>
+                    <th style="width: 70px;">ACTUAL START</th>
+                    <th style="width: 70px;">ACTUAL END</th>
+                    <th style="width: 75px;">RESERVED LOT</th>
+                    <th style="width: 85px;">DURATION PRICE</th>
+                    <th style="width: 85px;">SOURCE DOC</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach($revisi as $item)
+                <tr>
+                    <td class="text-center">{{ $loop->iteration }}</td>
+                    <td style="font-weight: bold; color: #1e3a8a;">{{ $item->so_number }}</td>
+                    <td class="text-center">{{ $item->order_date ? \Carbon\Carbon::parse($item->order_date)->format('d/m/Y') : '-' }}</td>
+                    <td>{{ $item->customer_name }}</td>
+                    <td class="text-center">{{ $item->start_date ? \Carbon\Carbon::parse($item->start_date)->format('d/m/Y') : '-' }}</td>
+                    <td class="text-center">{{ $item->end_date ? \Carbon\Carbon::parse($item->end_date)->format('d/m/Y') : '-' }}</td>
+                    <td class="text-center">{{ $item->reserved_lot ?? '-' }}</td>
+                    <td class="text-right" style="font-weight: bold;">{{ $item->duration_price ? 'Rp ' . number_format($item->duration_price, 0, ',', '.') : '-' }}</td>
                     <td class="text-center">{{ $item->source_doc ?? '-' }}</td>
                 </tr>
                 @endforeach

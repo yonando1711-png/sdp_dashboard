@@ -112,6 +112,7 @@ class LorListSoService
                 'new_float' => $t['new_value_float'] ?? null,
                 'date'      => $trackingDtObj?->format('Y-m-d'),
                 'datetime'  => $trackingDtObj?->format('Y-m-d H:i:s'),
+                'utc'       => $t['create_date'] ?? null,
             ];
         }
 
@@ -182,16 +183,17 @@ class LorListSoService
             Log::warning('Search unprinted SOs from queue failed: ' . $e->getMessage());
         }
 
-        // B3. Also fetch SO IDs where Chatter message mentioning ET/termination was created in date range
+        // B3. Also fetch SO IDs where Chatter message mentioning ET/termination OR Rental Start Date change was created in date range
         try {
             $etMessages = $this->odooService->execute('mail.message', 'search_read', [
                 [
                     ['model', '=', 'sale.order'],
                     ['date', '>=', $fromUtc],
                     ['date', '<=', $toUtc],
-                    '|',
+                    '|', '|',
                     ['body', 'ilike', 'ET'],
                     ['body', 'ilike', 'terminate'],
+                    ['body', 'ilike', 'Rental Start Date'],
                 ]
             ], [
                 'fields' => ['id', 'res_id', 'date', 'body']
@@ -356,6 +358,7 @@ class LorListSoService
         $etMsgMap = [];
         $etMsgDatetimeMap = [];
         $saLogNoteMap = [];
+        $bodyStartChangeMap = [];
         $targetSoIdsAll = array_filter(array_column($orders, 'id'));
         if (!empty($targetSoIdsAll)) {
             $saPartnerIds = [5335]; // Fallback: SA Officer shared account partner ID
@@ -424,6 +427,26 @@ class LorListSoService
                             }
                         }
 
+                        // Detect Hartono Odoo notification-body Rental Start Date changes (when tracking=0 on sub-module/wizard writes)
+                        if (($em['message_type'] ?? '') === 'notification'
+                            && !empty($em['date'])
+                            && $em['date'] >= $fromUtc
+                            && $em['date'] <= $toUtc
+                            && preg_match('/(\d{2}\/\d{2}\/\d{4})\s+\d{2}:\d{2}:\d{2}\s*(?:→|->)\s*(\d{2}\/\d{2}\/\d{4})\s+\d{2}:\d{2}:\d{2}\s*\(Rental Start Date\)/iu', $clean, $sdMatch)) {
+                            $oldStartNorm = Carbon::createFromFormat('d/m/Y', $sdMatch[1])->format('Y-m-d');
+                            $newStartNorm = Carbon::createFromFormat('d/m/Y', $sdMatch[2])->format('Y-m-d');
+                            if ($oldStartNorm !== $newStartNorm && !isset($bodyStartChangeMap[$soId])) {
+                                $msgDt = Carbon::parse($em['date'], 'UTC')->setTimezone('Asia/Jakarta');
+                                $bodyStartChangeMap[$soId] = [
+                                    'old_start' => $oldStartNorm,
+                                    'new_start' => $newStartNorm,
+                                    'date'      => $msgDt->format('Y-m-d'),
+                                    'datetime'  => $msgDt->format('Y-m-d H:i:s'),
+                                    'utc'       => $em['date'],
+                                ];
+                            }
+                        }
+
                         if (!isset($saLogNoteMap[$soId]) && ($em['message_type'] ?? '') === 'comment' && $clean !== '') {
                             $subtypeId = is_array($em['subtype_id'] ?? null) ? (int)($em['subtype_id'][0] ?? 0) : 0;
                             $subtypeName = is_array($em['subtype_id'] ?? null) ? strtolower(trim((string)($em['subtype_id'][1] ?? ''))) : '';
@@ -455,6 +478,20 @@ class LorListSoService
 
         $newCount = 0;
         $updatedCount = 0;
+
+        // Preload latest saved local item per SO (zero extra per-order queries) so we can detect REGULER UoM flips (hourly <-> daily)
+        $latestLocalBySo = [];
+        if (!empty($allSoNames)) {
+            $existingRows = LorSmdSoItem::whereIn('so_number', array_values(array_unique($allSoNames)))
+                ->orderByDesc('id')
+                ->get(['id', 'so_number', 'rental_type', 'duration_months', 'raw_odoo_data']);
+            foreach ($existingRows as $exRow) {
+                if (!isset($latestLocalBySo[$exRow->so_number])) {
+                    $latestLocalBySo[$exRow->so_number] = $exRow;
+                }
+            }
+        }
+        $outgoingDoneDatesCache = [];
 
         foreach ($orders as $order) {
             $soName = $order['name'] ?? null;
@@ -621,6 +658,7 @@ class LorListSoService
             $soId = $order['id'];
             $mutations = $soMutations[$soId] ?? [];
             $chatterExtend = null;
+            $chatterStartChange = $bodyStartChangeMap[$soId] ?? null;
             $chatterPrice = null;
             $chatterTerminate = false;
             $chatterConfirmed = false;
@@ -636,6 +674,23 @@ class LorListSoService
                             'new_customer' => $m['new_char'],
                             'date'         => $m['date'],
                             'datetime'     => $mDt,
+                        ];
+                    }
+                }
+
+                // Rental Start Date change (used for REVISI on already-running SOs)
+                if (stripos($m['field'], 'Rental Start Date') !== false
+                    && !empty($m['old_dt'])
+                    && !empty($m['new_dt'])
+                    && $m['old_dt'] !== $m['new_dt']) {
+                    if (!$chatterStartChange || ($mDt && $mDt >= ($chatterStartChange['datetime'] ?? ''))) {
+                        $chatterStartChange = [
+                            'old_start'     => $this->parseOdooDate($m['old_dt']),
+                            'new_start'     => $this->parseOdooDate($m['new_dt']),
+                            'old_start_utc' => $m['old_dt'],
+                            'date'          => $m['date'],
+                            'datetime'      => $mDt,
+                            'utc'           => $m['utc'] ?? null,
                         ];
                     }
                 }
@@ -832,9 +887,71 @@ class LorListSoService
                 }
             }
 
+            // 2.5 REVISI (Running / Already Picked-Up SOs with Start Sewa change or ST Hourly <-> Daily flip):
+            $currentUomType = strtolower(trim((string) ($order['duration_uom_type'] ?? '')));
+            $prevSavedItem = $latestLocalBySo[$soName] ?? null;
+            $prevUomType = $this->inferSavedDurationUom($prevSavedItem);
+            $hasUomFlip = ($rentalType === 'REGULER')
+                && $prevUomType !== null
+                && in_array($currentUomType, ['hourly', 'daily'], true)
+                && $prevUomType !== $currentUomType
+                && $isWriteDateInRange;
+
+            $emittedRevisi = false;
+            $revisiReason = null;
+            $revisiDate = null;
+            $revisiDatetime = null;
+
+            if (!$emittedSwitchCustomer && !$isCurrentlyTerminated) {
+                $startRevisedRunning = !empty($chatterStartChange)
+                    && $this->hasOrderPickedUpBeforeMutation($order, $chatterStartChange['utc'] ?? null, $outgoingDoneDatesCache);
+                $uomFlippedRunning = $hasUomFlip
+                    && $this->hasOrderPickedUpBeforeMutation($order, null, $outgoingDoneDatesCache);
+
+                if ($startRevisedRunning || $uomFlippedRunning) {
+                    $reasons = [];
+                    if ($startRevisedRunning) {
+                        $reasons[] = sprintf('Start Sewa %s -> %s', $chatterStartChange['old_start'] ?? '-', $chatterStartChange['new_start'] ?? '-');
+                    }
+                    if ($uomFlippedRunning) {
+                        $reasons[] = sprintf('ST %s -> %s', ucfirst($prevUomType), ucfirst($currentUomType));
+                    }
+                    $revisiReason = implode(' | ', $reasons);
+                    $revisiDate = ($startRevisedRunning ? ($chatterStartChange['date'] ?? null) : null)
+                        ?? ($chatterExtend['date'] ?? $chatterPrice['date'] ?? $updateDate);
+                    $revisiDatetime = ($startRevisedRunning ? ($chatterStartChange['datetime'] ?? null) : null)
+                        ?? ($chatterExtend['datetime'] ?? $chatterPrice['datetime'] ?? $odooWriteDt);
+
+                    // Prevent duplicate/stale entries in RESERVED / EXTEND / UPDATE_PRICE on this revision
+                    LorSmdSoItem::where('so_number', $soName)
+                        ->whereIn('transaction_type', ['RESERVED', 'EXTEND', 'UPDATE_PRICE', 'EXTEND_UPDATE_PRICE'])
+                        ->where('is_printed', false)
+                        ->delete();
+
+                    $emittedRevisi = true;
+                    $eventsToSave[] = [
+                        'transaction_type'        => 'REVISI',
+                        'order_date'              => $revisiDate,
+                        'event_datetime'          => $revisiDatetime,
+                        'start_date'              => $startDate,
+                        'end_date'                => $endDate,
+                        'previous_end_date'       => null,
+                        'duration_price'          => $durationPrice,
+                        'previous_duration_price' => null,
+                        'actual_end_rental_date'  => null,
+                        'previous_so'             => $prevSoFromOdoo,
+                        'previous_customer'       => null,
+                        'previous_end_date_cust'  => null,
+                        'rbo'                     => $rbo,
+                        'vehicle_year'            => $vehicleYear,
+                        'revisi_reason'           => $revisiReason,
+                    ];
+                }
+            }
+
             // 3. EXTEND & UPDATE PRICE:
-            $hasExtendEvent = !empty($chatterExtend);
-            $hasUntaxedChangeEvent = !empty($chatterPrice) && ($chatterPrice['old_untaxed'] != $chatterPrice['new_untaxed']);
+            $hasExtendEvent = !$emittedRevisi && !empty($chatterExtend);
+            $hasUntaxedChangeEvent = !$emittedRevisi && !empty($chatterPrice) && ($chatterPrice['old_untaxed'] != $chatterPrice['new_untaxed']);
 
             if ($hasExtendEvent && $hasUntaxedChangeEvent) {
                 $oldUntaxed = (float) $chatterPrice['old_untaxed'];
@@ -974,7 +1091,7 @@ class LorListSoService
             }
 
             // 4. RESERVED (Subscription or Reguler):
-            if ($isConfirmedInRange && !$isTerminateFlag && !$isForceCloseFlag && !$emittedSwitchCustomer) {
+            if ($isConfirmedInRange && !$isTerminateFlag && !$isForceCloseFlag && !$emittedSwitchCustomer && !$emittedRevisi) {
                 $eventsToSave[] = [
                     'transaction_type'       => 'RESERVED',
                     'order_date'             => (is_array($chatterConfirmed) ? $chatterConfirmed['date'] : null) ?? $orderDate,
@@ -1016,8 +1133,12 @@ class LorListSoService
 
                 if ($unprinted) {
                     $rawExtra = [
-                        'vehicle_year' => $event['vehicle_year'] ?? $vehicleYear,
+                        'vehicle_year'      => $event['vehicle_year'] ?? $vehicleYear,
+                        'duration_uom_type' => $currentUomType ?: null,
                     ];
+                    if (!empty($event['revisi_reason'])) {
+                        $rawExtra['revisi_reason'] = $event['revisi_reason'];
+                    }
                     if ($isTermType) {
                         $rawExtra['sa_log_note'] = $saLogNote['body'] ?? null;
                         $rawExtra['sa_log_note_author'] = $saLogNote['author'] ?? null;
@@ -1060,8 +1181,12 @@ class LorListSoService
                 }
 
                 $rawCreate = [
-                    'vehicle_year' => $event['vehicle_year'] ?? $vehicleYear,
+                    'vehicle_year'      => $event['vehicle_year'] ?? $vehicleYear,
+                    'duration_uom_type' => $currentUomType ?: null,
                 ];
+                if (!empty($event['revisi_reason'])) {
+                    $rawCreate['revisi_reason'] = $event['revisi_reason'];
+                }
                 if ($isTermType) {
                     $rawCreate['sa_log_note'] = $saLogNote['body'] ?? null;
                     $rawCreate['sa_log_note_author'] = $saLogNote['author'] ?? null;
@@ -1112,8 +1237,9 @@ class LorListSoService
 
                 foreach ($unprintedItems as $unprintedItem) {
                     $rawRefresh = [
-                        'vehicle_year'    => $vehicleYear,
-                        'odoo_write_date' => $order['write_date'] ?? null,
+                        'vehicle_year'      => $vehicleYear,
+                        'odoo_write_date'   => $order['write_date'] ?? null,
+                        'duration_uom_type' => $currentUomType ?: null,
                     ];
                     if ($unprintedItem->transaction_type === 'TERMINATE') {
                         $rawRefresh['sa_log_note'] = $saLogNote['body'] ?? null;
@@ -1215,6 +1341,7 @@ class LorListSoService
             'extend'                    => $items->where('transaction_type', 'EXTEND')->values(),
             'update_price'              => $items->where('transaction_type', 'UPDATE_PRICE')->values(),
             'switch_customer'           => $items->where('transaction_type', 'SWITCH_CUSTOMER')->values(),
+            'revisi'                    => $items->where('transaction_type', 'REVISI')->values(),
             'total_count'               => $items->count(),
             'all_items'                 => $items,
         ];
@@ -1714,6 +1841,81 @@ class LorListSoService
         }
 
         return $fallback;
+    }
+
+    /**
+     * Infer previously saved REGULER UoM ('hourly' or 'daily') from raw_odoo_data or duration label.
+     */
+    protected function inferSavedDurationUom(?LorSmdSoItem $prevItem): ?string
+    {
+        if (!$prevItem) {
+            return null;
+        }
+
+        $saved = strtolower(trim((string) ($prevItem->raw_odoo_data['duration_uom_type'] ?? '')));
+        if (in_array($saved, ['hourly', 'daily'], true)) {
+            return $saved;
+        }
+
+        if ($prevItem->rental_type === 'REGULER' && !empty($prevItem->duration_months)) {
+            $dm = strtolower((string) $prevItem->duration_months);
+            if (str_contains($dm, 'hari')) {
+                return 'daily';
+            }
+            if (str_contains($dm, 'jam')) {
+                return 'hourly';
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Check whether an SO was already picked up ("sudah berjalan") at/before a mutation UTC timestamp.
+     * Queries Odoo stock.picking ONLY when a candidate REVISI event exists.
+     */
+    protected function hasOrderPickedUpBeforeMutation(array $order, ?string $mutUtc, array &$doneOutCache): bool
+    {
+        $soName = (string) ($order['name'] ?? '');
+        $rStatus = strtolower(trim((string) ($order['rental_status'] ?? '')));
+        $actualStartUtc = !empty($order['actual_start_rental']) ? (string) $order['actual_start_rental'] : null;
+
+        if ($soName === '' || (!in_array($rStatus, ['return', 'returned'], true) && $actualStartUtc === null)) {
+            return false;
+        }
+
+        if (!array_key_exists($soName, $doneOutCache)) {
+            $doneOutCache[$soName] = null;
+            try {
+                $picks = $this->odooService->execute('stock.picking', 'search_read', [
+                    [
+                        ['origin', '=', $soName],
+                        ['state', '=', 'done'],
+                        ['picking_type_id.code', '=', 'outgoing'],
+                    ]
+                ], [
+                    'fields' => ['date_done'],
+                    'order'  => 'date_done asc, id asc',
+                    'limit'  => 1,
+                ]);
+                if (!empty($picks[0]['date_done'])) {
+                    $doneOutCache[$soName] = (string) $picks[0]['date_done'];
+                }
+            } catch (\Exception $e) {
+                Log::warning('REVISI stock.picking pickup check failed for ' . $soName . ': ' . $e->getMessage());
+            }
+        }
+
+        $doneUtc = $doneOutCache[$soName];
+        if ($doneUtc !== null) {
+            return $mutUtc === null || $mutUtc >= $doneUtc;
+        }
+
+        if ($actualStartUtc === null) {
+            return false;
+        }
+
+        return $mutUtc === null || $mutUtc >= $actualStartUtc;
     }
 
     /**
