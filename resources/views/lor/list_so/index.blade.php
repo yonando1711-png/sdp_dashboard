@@ -485,7 +485,7 @@
                             <th class="py-2.5 px-3 font-semibold text-center">Update Date</th>
                             <th class="py-2.5 px-3 font-semibold">Customer</th>
                             <th class="py-2.5 px-3 font-semibold text-center text-emerald-600">Actual End</th>
-                            <th class="py-2.5 px-3 font-semibold text-center text-slate-400">Tgl End Sblmnya</th>
+                            <th class="py-2.5 px-3 font-semibold text-center text-slate-400">Actual End Sblmnya</th>
                             <th class="py-2.5 px-3 font-semibold text-right text-emerald-600">Duration Price</th>
                             <th class="py-2.5 px-3 font-semibold text-right text-slate-400">Duration Price Sblmnya</th>
                             <th class="py-2.5 px-3 font-semibold text-center">Reserved Lot</th>
@@ -654,12 +654,12 @@
                             <th class="py-2.5 px-3 font-semibold">No SO</th>
                             <th class="py-2.5 px-3 font-semibold text-center">Update Date</th>
                             <th class="py-2.5 px-3 font-semibold">Customer</th>
-                            <th class="py-2.5 px-3 font-semibold text-center">Tgl Start</th>
-                            <th class="py-2.5 px-3 font-semibold text-center">Tgl End</th>
+                            <th class="py-2.5 px-3 font-semibold text-center">Actual Start</th>
+                            <th class="py-2.5 px-3 font-semibold text-center">Actual End</th>
                             <th class="py-2.5 px-3 font-semibold text-center">Reserved Lot</th>
                             <th class="py-2.5 px-3 font-semibold text-center">Superseeded SO</th>
                             <th class="py-2.5 px-3 font-semibold">Previous Customer</th>
-                            <th class="py-2.5 px-3 font-semibold text-center">Tgl End Prev Cust</th>
+                            <th class="py-2.5 px-3 font-semibold text-center">Actual End Prev Cust</th>
                             <th class="py-2.5 px-3 font-semibold text-center">Source Dokumen</th>
                         </tr>
                     </thead>
@@ -680,6 +680,64 @@
                             <td class="py-2.5 px-3 text-center font-bold text-slate-700 dark:text-slate-300">{{ $item->previous_so ?? '-' }}</td>
                             <td class="py-2.5 px-3 text-slate-500">{{ $item->previous_customer ?? '-' }}</td>
                             <td class="py-2.5 px-3 text-center text-slate-500">{{ $item->previous_end_date_cust ? $item->previous_end_date_cust->format('d/m/Y') : '-' }}</td>
+                            <td class="py-2.5 px-3 text-center text-slate-500 text-[11px]">{{ $item->source_doc ?? '-' }}</td>
+                        </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        @endif
+
+        {{-- 6. REVISI --}}
+        @if($grouped['revisi']->isNotEmpty())
+        @php $revisiIds = $grouped['revisi']->pluck('id')->toArray(); @endphp
+        <div x-show="countVisibleIn({{ json_encode($revisiIds) }}) > 0" class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-sm">
+            <div class="px-5 py-3.5 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                    <input type="checkbox"
+                           @change="toggleSection({{ json_encode($revisiIds) }}, $event.target.checked)"
+                           :checked="isSectionAllSelected({{ json_encode($revisiIds) }})"
+                           class="w-4 h-4 text-cyan-600 rounded border-slate-300 dark:border-slate-700 focus:ring-cyan-500">
+                    <span class="w-2.5 h-2.5 rounded-full bg-cyan-500"></span>
+                    <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">6. Revisi</h2>
+                </div>
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300"
+                      x-text="queueSearch.trim().length > 0 ? countVisibleIn({{ json_encode($revisiIds) }}) + ' / {{ $grouped['revisi']->count() }} SO' : '{{ $grouped['revisi']->count() }} SO'">
+                    {{ $grouped['revisi']->count() }} SO
+                </span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-50 dark:bg-slate-800/30 text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800 text-[11px] uppercase">
+                        <tr>
+                            <th class="py-2.5 px-3 text-center w-10">Pilih</th>
+                            <th class="py-2.5 px-3 font-semibold text-center w-10">No</th>
+                            <th class="py-2.5 px-3 font-semibold">No SO</th>
+                            <th class="py-2.5 px-3 font-semibold text-center">Update Date</th>
+                            <th class="py-2.5 px-3 font-semibold">Cust</th>
+                            <th class="py-2.5 px-3 font-semibold text-center">Actual Start</th>
+                            <th class="py-2.5 px-3 font-semibold text-center">Actual End</th>
+                            <th class="py-2.5 px-3 font-semibold text-center">Reserved Lot</th>
+                            <th class="py-2.5 px-3 font-semibold text-right">Duration Price</th>
+                            <th class="py-2.5 px-3 font-semibold text-center">Source Doc</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                        @foreach($grouped['revisi'] as $item)
+                        <tr x-show="matchesSearch({{ $item->id }})" class="hover:bg-slate-50/60 dark:hover:bg-slate-800/40" :class="selectedItems.includes({{ $item->id }}) ? 'bg-cyan-50/30 dark:bg-cyan-950/20' : ''">
+                            <td class="py-2.5 px-3 text-center">
+                                <input type="checkbox" :value="{{ $item->id }}" x-model="selectedItems"
+                                    class="w-4 h-4 text-cyan-600 rounded border-slate-300 dark:border-slate-700 focus:ring-cyan-500">
+                            </td>
+                            <td class="py-2.5 px-3 text-center text-slate-400">{{ $loop->iteration }}</td>
+                            <td class="py-2.5 px-3 font-bold text-cyan-700 dark:text-cyan-400" title="{{ $item->raw_odoo_data['revisi_reason'] ?? '' }}">{{ $item->so_number }}</td>
+                            <td class="py-2.5 px-3 text-center text-slate-600 dark:text-slate-400">{{ $item->order_date ? $item->order_date->format('d/m/Y') : '-' }}</td>
+                            <td class="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200">{{ $item->customer_name }}</td>
+                            <td class="py-2.5 px-3 text-center text-slate-600 dark:text-slate-400">{{ $item->start_date ? $item->start_date->format('d/m/Y') : '-' }}</td>
+                            <td class="py-2.5 px-3 text-center text-slate-600 dark:text-slate-400">{{ $item->end_date ? $item->end_date->format('d/m/Y') : '-' }}</td>
+                            <td class="py-2.5 px-3 text-center font-mono font-bold text-slate-700 dark:text-slate-300">{{ $item->reserved_lot ?? '-' }}</td>
+                            <td class="py-2.5 px-3 text-right font-semibold text-slate-800 dark:text-slate-200">{{ $item->duration_price ? 'Rp ' . number_format($item->duration_price, 0, ',', '.') : '-' }}</td>
                             <td class="py-2.5 px-3 text-center text-slate-500 text-[11px]">{{ $item->source_doc ?? '-' }}</td>
                         </tr>
                         @endforeach
@@ -1052,16 +1110,16 @@
                 </span>
             </label>
 
-            <form method="POST" :action="resetBatchActionUrl" class="flex items-center justify-end gap-3 pt-2">
+            <form method="POST" :action="resetBatchActionUrl" @submit="if (resettingBatch) { $event.preventDefault(); return; } resettingBatch = true;" class="flex items-center justify-end gap-3 pt-2">
                 @csrf
-                <button type="button" @click="showResetModal = false"
-                        class="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-colors">
+                <button type="button" @click="showResetModal = false" :disabled="resettingBatch"
+                        class="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-colors disabled:opacity-40">
                     Batal
                 </button>
-                <button type="submit" :disabled="!resetConfirmed"
+                <button type="submit" :disabled="!resetConfirmed || resettingBatch"
                         class="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md shadow-rose-500/20 transition-all disabled:opacity-40 disabled:cursor-not-allowed">
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
-                    <span>Ya, Reset Batch</span>
+                    <span x-text="resettingBatch ? 'Memproses...' : 'Ya, Reset Batch'">Ya, Reset Batch</span>
                 </button>
             </form>
         </div>
@@ -1095,18 +1153,18 @@
                 </p>
             </div>
 
-            <form method="POST" :action="resetItemActionUrl" class="flex items-center justify-end gap-3 pt-1">
+            <form method="POST" :action="resetItemActionUrl" @submit="if (resettingItem) { $event.preventDefault(); return; } resettingItem = true;" class="flex items-center justify-end gap-3 pt-1">
                 @csrf
                 <input type="hidden" name="sales_manager" value="{{ $selectedManager }}">
                 <input type="hidden" name="history_search" value="{{ $historySearch ?? '' }}">
-                <button type="button" @click="showResetItemModal = false"
-                        class="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-colors">
+                <button type="button" @click="showResetItemModal = false" :disabled="resettingItem"
+                        class="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-colors disabled:opacity-40">
                     Batal
                 </button>
-                <button type="submit"
-                        class="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-md shadow-amber-500/20 transition-all">
+                <button type="submit" :disabled="resettingItem"
+                        class="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-md shadow-amber-500/20 transition-all disabled:opacity-40 disabled:cursor-not-allowed">
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"></path></svg>
-                    <span>Ya, Kembalikan SO Ini</span>
+                    <span x-text="resettingItem ? 'Memproses...' : 'Ya, Kembalikan SO Ini'">Ya, Kembalikan SO Ini</span>
                 </button>
             </form>
         </div>
@@ -1175,6 +1233,7 @@ function listSoApp() {
 
         // Reset Batch Guard Modal
         showResetModal: false,
+        resettingBatch: false,
         resetBatchNo: '',
         resetBatchTotalSo: 0,
         resetBatchActionUrl: '',
@@ -1182,6 +1241,7 @@ function listSoApp() {
 
         // Single SO Reset Modal
         showResetItemModal: false,
+        resettingItem: false,
         resetItemSoNumber: '',
         resetItemCustomer: '',
         resetItemTransType: '',
@@ -1202,6 +1262,7 @@ function listSoApp() {
         },
 
         openResetItemModal({ soNumber, customerName, transType, batchNo, actionUrl }) {
+            this.resettingItem = false;
             this.resetItemSoNumber = soNumber;
             this.resetItemCustomer = customerName;
             this.resetItemTransType = transType;
@@ -1221,6 +1282,7 @@ function listSoApp() {
         },
 
         openResetModal(batchNo, totalSo, actionUrl) {
+            this.resettingBatch = false;
             this.resetBatchNo = batchNo;
             this.resetBatchTotalSo = totalSo;
             this.resetBatchActionUrl = actionUrl;

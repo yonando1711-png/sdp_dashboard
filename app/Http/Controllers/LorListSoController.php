@@ -198,7 +198,10 @@ class LorListSoController extends Controller
             abort(403, 'Unauthorized.');
         }
 
-        $batch = LorSmdSoBatch::findOrFail($id);
+        $batch = LorSmdSoBatch::find($id);
+        if (!$batch) {
+            return redirect()->route('lor.list-so')->with('success', 'Batch tersebut sudah di-reset dan dikembalikan ke Antrean Cetak.');
+        }
 
         try {
             $result = $this->service->reprintBatchPdf($id, $user);
@@ -245,7 +248,10 @@ class LorListSoController extends Controller
             abort(403, 'Anda tidak memiliki wewenang untuk me-reset batch cetakan.');
         }
 
-        $batch = LorSmdSoBatch::findOrFail($id);
+        $batch = LorSmdSoBatch::find($id);
+        if (!$batch) {
+            return redirect()->route('lor.list-so')->with('success', 'Batch tersebut sudah di-reset dan dikembalikan ke Antrean Cetak.');
+        }
         $batchNo = $batch->batch_no;
 
         // 1. Delete any non-rental SOs (like S/... Sold Out) that were mistakenly stored
@@ -288,8 +294,15 @@ class LorListSoController extends Controller
             abort(403, 'Anda tidak memiliki wewenang untuk me-reset SO.');
         }
 
-        $batch = LorSmdSoBatch::findOrFail($batchId);
-        $item = LorSmdSoItem::where('batch_id', $batch->id)->findOrFail($itemId);
+        $batch = LorSmdSoBatch::find($batchId);
+        $item = $batch ? LorSmdSoItem::where('batch_id', $batch->id)->find($itemId) : null;
+        if (!$batch || !$item) {
+            return redirect()->route('lor.list-so', array_filter([
+                'tab'            => 'history',
+                'sales_manager'  => $request->input('sales_manager'),
+                'history_search' => $request->input('history_search'),
+            ]))->with('success', 'SO tersebut sudah dikembalikan ke Antrean Cetak.');
+        }
         $soNumber = $item->so_number;
         $batchNo = $batch->batch_no;
 
