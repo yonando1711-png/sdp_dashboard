@@ -382,10 +382,10 @@
                 </div>
                 @endif
 
-                @if(auth()->check() && auth()->user()->canAccessAccountingReport())
-                <div x-data="{ open: {{ request()->routeIs('accounting.*') ? 'true' : 'false' }} }" class="space-y-1">
+                @if(auth()->check() && (auth()->user()->canAccessAccountingReport() || auth()->user()->isItAdmin()))
+                <div x-data="{ open: {{ request()->routeIs('accounting.*') || request()->routeIs('uc.report.*') ? 'true' : 'false' }} }" class="space-y-1">
                     <button type="button" @click="open = !open"
-                        class="sidebar-link w-full flex items-center justify-between px-4 py-3 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all group {{ request()->routeIs('accounting.*') ? 'active' : '' }}"
+                        class="sidebar-link w-full flex items-center justify-between px-4 py-3 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all group {{ request()->routeIs('accounting.*') || request()->routeIs('uc.report.*') ? 'active' : '' }}"
                         title="Accounting Report">
                         <div class="flex items-center gap-3">
                             <svg class="w-6 h-6 shrink-0 transition-transform duration-300 group-hover:scale-110" fill="none"
@@ -413,6 +413,13 @@
                         <a href="{{ route('accounting.uninvoiced') }}"
                             class="block px-3 py-2 rounded-lg text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800/50 transition-colors {{ request()->routeIs('accounting.uninvoiced*') ? 'text-indigo-600 dark:text-indigo-400 font-bold bg-indigo-50/50 dark:bg-indigo-950/30' : '' }}">
                             Uninvoiced Accounting
+                        </a>
+                        @endif
+
+                        @if(auth()->user()->canViewUncoveredCost())
+                        <a href="{{ route('uc.report.index') }}"
+                            class="block px-3 py-2 rounded-lg text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800/50 transition-colors {{ request()->routeIs('uc.report.*') ? 'text-indigo-600 dark:text-indigo-400 font-bold bg-indigo-50/50 dark:bg-indigo-950/30' : '' }}">
+                            Uncovered Cost
                         </a>
                         @endif
                     </div>
@@ -531,6 +538,30 @@
                     </svg>
                     <span class="font-medium whitespace-nowrap overflow-hidden transition-all duration-300"
                         :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">Import Data</span>
+                </a>
+
+                <a href="{{ route('uc.import.index') }}"
+                    class="sidebar-link flex items-center gap-3 px-4 py-3 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all group {{ request()->routeIs('uc.import.*') ? 'active' : '' }}"
+                    title="Rentcar Import (UC)">
+                    <svg class="w-5 h-5 group-hover:scale-110 transition-transform flex-shrink-0" fill="none"
+                        stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                    </svg>
+                    <span class="font-medium whitespace-nowrap overflow-hidden transition-all duration-300"
+                        :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">Rentcar Import (UC)</span>
+                </a>
+
+                <a href="{{ route('uc.sync.index') }}"
+                    class="sidebar-link flex items-center gap-3 px-4 py-3 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all group {{ request()->routeIs('uc.sync.*') ? 'active' : '' }}"
+                    title="Odoo Sync (UC)">
+                    <svg class="w-5 h-5 group-hover:scale-110 transition-transform flex-shrink-0" fill="none"
+                        stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                    </svg>
+                    <span class="font-medium whitespace-nowrap overflow-hidden transition-all duration-300"
+                        :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">Odoo Sync (UC)</span>
                 </a>
 
                 <a href="{{ route('help') }}"

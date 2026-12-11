@@ -33,6 +33,7 @@ class User extends Authenticatable
         'can_view_accounting_report',
         'can_view_summary_rented_vehicle',
         'can_view_uninvoiced_accounting',
+        'can_view_uncovered_cost',
         'allowed_salespersons',
         'allowed_sales_teams',
     ];
@@ -69,6 +70,7 @@ class User extends Authenticatable
             'can_view_accounting_report' => 'boolean',
             'can_view_summary_rented_vehicle' => 'boolean',
             'can_view_uninvoiced_accounting' => 'boolean',
+            'can_view_uncovered_cost' => 'boolean',
             'allowed_salespersons' => 'array',
             'allowed_sales_teams' => 'array',
         ];
@@ -170,6 +172,11 @@ class User extends Authenticatable
         return $this->isItAdmin() || ($this->canAccessAccountingReport() && (bool) $this->can_view_uninvoiced_accounting);
     }
 
+    public function canViewUncoveredCost(): bool
+    {
+        return $this->isItAdmin() || ($this->canAccessAccountingReport() && (bool) $this->can_view_uncovered_cost);
+    }
+
     /**
      * Get allowed salespersons array
      */
@@ -236,6 +243,9 @@ class User extends Authenticatable
 
         if ($key === 'uninvoiced-accounting' || $key === 'accounting-uninvoiced' || $key === 'uninvoiced') {
             return $this->canViewUninvoicedAccounting();
+        }
+        if ($key === 'uncovered-cost' || $key === 'accounting-uncovered-cost') {
+            return $this->canViewUncoveredCost();
         }
 
         // If custom menu_permissions array exists for this account, strictly enforce it!
