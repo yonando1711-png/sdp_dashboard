@@ -14,6 +14,7 @@ use App\Models\UcSyncRun;
 use App\Services\UncoveredCost\OdooPureDataSyncService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class UcOdooSyncController extends Controller
@@ -52,9 +53,9 @@ class UcOdooSyncController extends Controller
 
         $repairStats = [
             'jo_2026' => UcPureOdooRepair::where('effective_date', '>=', self::ODOO_CUTOFF_DATE)->count(),
-            'amount_2026' => (float) UcPureOdooRepair::where('effective_date', '>=', self::ODOO_CUTOFF_DATE)->sum('amount_untaxed'),
+            'amount_2026' => (float) UcPureOdooRepair::where('effective_date', '>=', self::ODOO_CUTOFF_DATE)->sum('amount_total'),
             'jo_2025' => UcPureOdooRepair::where('effective_date', '<', self::ODOO_CUTOFF_DATE)->count(),
-            'amount_2025' => (float) UcPureOdooRepair::where('effective_date', '<', self::ODOO_CUTOFF_DATE)->sum('amount_untaxed'),
+            'amount_2025' => (float) UcPureOdooRepair::where('effective_date', '<', self::ODOO_CUTOFF_DATE)->sum('amount_total'),
         ];
 
         $activeMaster = UcRentcarImport::where('status', 'active')->latest('id')->first();
@@ -67,7 +68,9 @@ class UcOdooSyncController extends Controller
             'master_kir' => $activeMaster ? (float) UcRentcarUnit::where('import_id', $activeMaster->id)->sum('kir_cost') : 0.0,
             'master_insurance' => $activeMaster ? (float) UcRentcarUnit::where('import_id', $activeMaster->id)->sum('insurance_cost') : 0.0,
             'service_batch' => $activeService,
-            'service_amount' => $activeService ? (float) UcRentcarService::where('import_id', $activeService->id)->sum('harga_total') : 0.0,
+            'service_amount' => $activeService
+                ? (float) UcRentcarService::where('import_id', $activeService->id)->sum(DB::raw('harga_total + harga_pajak'))
+                : 0.0,
         ];
 
         $benchmarks = $this->buildGoldenBenchmarks($activeMaster?->id, $activeService?->id);
@@ -192,7 +195,7 @@ class UcOdooSyncController extends Controller
                             $q->orWhere('chassis_norm', $chassisNorm);
                         }
                     })
-                    ->sum('harga_total');
+                    ->sum(DB::raw('harga_total + harga_pajak'));
             }
 
             $odooInc26 = $unit
@@ -204,7 +207,7 @@ class UcOdooSyncController extends Controller
             $odooSvc26 = $unit
                 ? (float) UcPureOdooRepair::where('odoo_lot_id', $unit->odoo_lot_id)
                     ->where('effective_date', '>=', self::ODOO_CUTOFF_DATE)
-                    ->sum('amount_untaxed')
+                    ->sum('amount_total')
                 : 0.0;
 
             $contractCount = $unit

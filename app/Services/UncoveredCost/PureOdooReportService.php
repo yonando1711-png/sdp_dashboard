@@ -77,8 +77,8 @@ class PureOdooReportService
     }
 
     /**
-     * Resolve vehicle age in months as of $refDate using Excel formula:
-     * round((refDate - purchaseDate) / 365 * 12, 2), capped at 72.00 months (6 years).
+     * Resolve raw vehicle age in months as of $refDate using Excel formula:
+     * (refDate - purchaseDate) / 365 * 12, capped at 72.0 months (end of Year 6).
      */
     private function resolveAgeMonths(?string $purchaseDate, ?int $vehicleYear, string $refDate): float
     {
@@ -104,7 +104,7 @@ class PureOdooReportService
         }
 
         $days = $pd->diffInDays($ref);
-        $months = round(($days / 365.0) * 12.0, 2);
+        $months = ($days / 365.0) * 12.0;
         return min(72.0, max(0.0, $months));
     }
 
@@ -154,7 +154,7 @@ class PureOdooReportService
             return [
                 'rate_pct' => 0.0,
                 'year_tier' => 0,
-                'age_months' => $ageMonths,
+                'age_months' => round($ageMonths, 2),
                 'interest_amount' => 0.0,
                 'purchase_plus_interest' => $pv,
             ];
@@ -175,7 +175,7 @@ class PureOdooReportService
             $runningTotal = $pv;
 
             for ($yr = 1; $yr <= 6; $yr++) {
-                $monthsInYear = max(0.0, min(12.0, round($ageMonths - (($yr - 1) * 12.0), 2)));
+                $monthsInYear = max(0.0, min(12.0, $ageMonths - (($yr - 1) * 12.0)));
                 if ($monthsInYear <= 0.0) {
                     break;
                 }
@@ -197,7 +197,7 @@ class PureOdooReportService
             return [
                 'rate_pct' => $effRatePct,
                 'year_tier' => $yearTier,
-                'age_months' => $ageMonths,
+                'age_months' => round($ageMonths, 2),
                 'interest_amount' => $interestAmount,
                 'purchase_plus_interest' => $purchasePlusInt,
             ];
@@ -316,13 +316,13 @@ class PureOdooReportService
         }
         $invAgg = $invQuery->get()->keyBy('odoo_lot_id');
 
-        // 5. Aggregate Closed Service JOs >= 2026-01-01 per odoo_lot_id
+        // 5. Aggregate Service JOs >= 2026-01-01 per odoo_lot_id (incl. PPN via amount_total, matching sdp-maintenance)
         $repQuery = DB::table('uc_pure_odoo_repairs')
             ->where('effective_date', '>=', self::ODOO_CUTOFF_DATE)
             ->selectRaw("
                 odoo_lot_id,
                 COUNT(*) AS jo_count_2026,
-                SUM(amount_untaxed) AS service_2026,
+                SUM(amount_total) AS service_2026,
                 SUM(amount_tax) AS service_tax_2026,
                 MAX(effective_date) AS last_jo_date
             ")
@@ -802,8 +802,8 @@ class PureOdooReportService
         $incomeRentcar = round((float) ($rcRow->income_rentcar ?? 0), 2);
         $totalIncome = round($incomeRentcar + $paid2026, 2);
 
-        $service2026 = round((float) $odooRepairs->sum('amount_untaxed'), 2);
-        $serviceRentcar = round((float) $rentcarServices->sum('harga_total'), 2);
+        $service2026 = round((float) $odooRepairs->sum('amount_total'), 2);
+        $serviceRentcar = round((float) $rentcarServices->sum(static fn ($s): float => (float) ($s->harga_total ?? 0) + (float) ($s->harga_pajak ?? 0)), 2);
         $serviceTotal = round($serviceRentcar + $service2026, 2);
 
         $stnkCost = round((float) ($rcRow->stnk_cost ?? 0), 2);
@@ -836,7 +836,7 @@ class PureOdooReportService
                 'vendor_or_supplier' => $r->vendor_name ?: '-',
                 'bill_or_invoice' => $r->vendor_bill_names ?: '-',
                 'km' => $r->km_pickup,
-                'amount' => round((float) $r->amount_untaxed, 2),
+                'amount' => round((float) $r->amount_total, 2),
                 'notes' => $r->notes ?: '-',
             ];
         }
@@ -849,7 +849,7 @@ class PureOdooReportService
                 'vendor_or_supplier' => $s->nama_supplier ?: ($s->kode_sup ?: '-'),
                 'bill_or_invoice' => $s->sup_invoice ?: ($s->nomor_invoice ?: '-'),
                 'km' => $s->posisi_km,
-                'amount' => round((float) $s->harga_total, 2),
+                'amount' => round((float) ($s->harga_total ?? 0) + (float) ($s->harga_pajak ?? 0), 2),
                 'notes' => $s->keterangan ?: '-',
             ];
         }
@@ -988,7 +988,7 @@ class PureOdooReportService
             if ($onlyChassis !== null) {
                 $chQ->whereIn('chassis_norm', $onlyChassis);
             }
-            $byChRows = $chQ->selectRaw('chassis_norm, COUNT(*) as jo_count, SUM(harga_total) as service_rc')
+            $byChRows = $chQ->selectRaw('chassis_norm, COUNT(*) as jo_count, SUM(harga_total + harga_pajak) as service_rc')
                 ->groupBy('chassis_norm')
                 ->get();
         }
@@ -1008,7 +1008,7 @@ class PureOdooReportService
             if ($onlyPlates !== null) {
                 $plQ->whereIn('nopol_norm', $onlyPlates);
             }
-            $byPlRows = $plQ->selectRaw('nopol_norm, COUNT(*) as jo_count, SUM(harga_total) as service_rc')
+            $byPlRows = $plQ->selectRaw('nopol_norm, COUNT(*) as jo_count, SUM(harga_total + harga_pajak) as service_rc')
                 ->groupBy('nopol_norm')
                 ->get();
         }
@@ -1108,9 +1108,33 @@ class PureOdooReportService
         return $this->matchesSearch($row, $searchUpper);
     }
 
+    /**
+     * Split multi-NOPOL / multi-keyword search input on commas, semicolons, pipes, tabs, or newlines.
+     *
+     * @return array<int, array{raw: string, alnum: string}>
+     */
+    public static function parseSearchTerms(string $searchUpper): array
+    {
+        if (trim($searchUpper) === '') {
+            return [];
+        }
+        $parts = preg_split('/[,;|\r\n\t]+/', strtoupper($searchUpper)) ?: [];
+        $terms = [];
+        foreach ($parts as $p) {
+            $raw = trim($p);
+            if ($raw === '') {
+                continue;
+            }
+            $alnum = preg_replace('/[^A-Z0-9]/', '', $raw) ?? '';
+            $terms[] = ['raw' => $raw, 'alnum' => $alnum];
+        }
+        return $terms;
+    }
+
     private function matchesSearch(array $row, string $searchUpper): bool
     {
-        if ($searchUpper === '') {
+        $terms = self::parseSearchTerms($searchUpper);
+        if (empty($terms)) {
             return true;
         }
 
@@ -1124,8 +1148,22 @@ class PureOdooReportService
             (string) ($row['customer_name'] ?? ''),
             (string) ($row['contract_no'] ?? ''),
         ]));
+        $plateAlnum = preg_replace('/[^A-Z0-9]/', '', strtoupper((string) ($row['nopol_norm'] ?? $row['lot_name'] ?? ''))) ?? '';
+        $chassisAlnum = preg_replace('/[^A-Z0-9]/', '', strtoupper((string) ($row['chassis'] ?? ''))) ?? '';
 
-        return str_contains($haystack, $searchUpper);
+        foreach ($terms as $t) {
+            if (str_contains($haystack, $t['raw'])) {
+                return true;
+            }
+            if (strlen($t['alnum']) >= 3 && (
+                ($plateAlnum !== '' && str_contains($plateAlnum, $t['alnum']))
+                || ($chassisAlnum !== '' && str_contains($chassisAlnum, $t['alnum']))
+            )) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function emptyKpis(): array

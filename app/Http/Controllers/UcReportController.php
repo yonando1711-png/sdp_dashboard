@@ -17,6 +17,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -62,7 +63,7 @@ class UcReportController extends Controller
         $inclKey = !empty($filters['include_excluded']) ? '1' : '0';
 
         $cacheKey = sprintf(
-            'uc_report_ds_v1_%s_%s_%s_%s_%d_%d_%d',
+            'uc_report_ds_v2_%s_%s_%s_%s_%d_%d_%d',
             $cutoffKey,
             $interestMode,
             $ratesHash,
@@ -169,16 +170,83 @@ class UcReportController extends Controller
         $filters = $this->extractFilters($request);
         $dataset = $reportService->buildSummaryDataset($filters);
 
-        $years = $filters['vehicle_years'];
-        if (!empty($years)) {
-            $suffix = count($years) <= 4 ? ('_' . implode('-', $years)) : ('_' . count($years) . 'thn');
-        } else {
-            $suffix = '';
-        }
-        $fileName = 'UC_Merged_Report' . $suffix . '_' . now()->format('Ymd_His') . '.xlsx';
+        $fileName = $this->buildFriendlyExportFilename($filters, $dataset);
         $tmpPath = $exporter->generateToTempFile($dataset);
 
         return response()->download($tmpPath, $fileName)->deleteFileAfterSend(true);
+    }
+
+    /**
+     * Build a clear, human-readable Excel filename reflecting active filters, unit count, and cut-off date.
+     *
+     * @param  array<string, mixed>  $filters
+     * @param  array<string, mixed>  $dataset
+     */
+    private function buildFriendlyExportFilename(array $filters, array $dataset): string
+    {
+        $parts = ['Uncovered_Cost'];
+        $rows = $dataset['rows'] ?? [];
+        $unitCount = count($rows);
+
+        $search = trim((string) ($filters['search'] ?? ''));
+        $years = $filters['vehicle_years'] ?? [];
+        $keygroups = $filters['keygroups'] ?? [];
+        $vehicleTypes = $filters['vehicle_types'] ?? [];
+
+        if ($search !== '') {
+            if ($unitCount >= 1 && $unitCount <= 3) {
+                $plates = [];
+                foreach ($rows as $r) {
+                    $p = preg_replace('/[^A-Za-z0-9]/', '', (string) ($r['nopol_norm'] ?? $r['lot_name'] ?? '')) ?? '';
+                    if ($p !== '') {
+                        $plates[] = $p;
+                    }
+                }
+                if (!empty($plates)) {
+                    $parts[] = implode('-', $plates);
+                }
+            } else {
+                $terms = PureOdooReportService::parseSearchTerms($search);
+                if (count($terms) === 1) {
+                    $slug = preg_replace('/[^A-Za-z0-9]+/', '_', $terms[0]['raw']) ?? '';
+                    $slug = trim(substr($slug, 0, 24), '_');
+                    if ($slug !== '') {
+                        $parts[] = $slug;
+                    }
+                }
+            }
+        }
+
+        if (!empty($years)) {
+            $sortedYears = $years;
+            sort($sortedYears);
+            $parts[] = count($sortedYears) <= 4 ? implode('-', $sortedYears) : (count($sortedYears) . 'Thn');
+        } elseif ($search === '' && empty($keygroups) && empty($vehicleTypes)) {
+            $parts[] = 'All';
+        }
+
+        if (!empty($keygroups) && count($keygroups) <= 2) {
+            $kgSlug = preg_replace('/[^A-Za-z0-9-]+/', '_', implode('-', $keygroups)) ?? '';
+            $kgSlug = trim(substr($kgSlug, 0, 32), '_');
+            if ($kgSlug !== '') {
+                $parts[] = $kgSlug;
+            }
+        }
+
+        if ($unitCount !== 1 || $search === '') {
+            $parts[] = $unitCount . 'Unit';
+        }
+
+        if (!empty($filters['cutoff_date'])) {
+            $parts[] = 'Cutoff_' . preg_replace('/[^0-9-]/', '', (string) $filters['cutoff_date']);
+        } else {
+            $parts[] = now()->format('Y-m-d');
+        }
+
+        $safe = preg_replace('/[^A-Za-z0-9_-]+/', '_', implode('_', $parts)) ?? 'Uncovered_Cost_Report';
+        $safe = trim(preg_replace('/_+/', '_', $safe) ?? $safe, '_');
+
+        return substr($safe, 0, 120) . '.xlsx';
     }
 
     public function detailTabData(Request $request): JsonResponse
@@ -193,6 +261,7 @@ class UcReportController extends Controller
         }
         $yearInts = array_values(array_unique(array_map('intval', array_filter($years, 'is_numeric'))));
         $search = trim((string) $request->input('search', ''));
+        $searchTerms = array_slice(PureOdooReportService::parseSearchTerms($search), 0, 200);
         $perPage = max(25, min(200, (int) $request->input('per_page', 100)));
 
         if ($tab === 'contracts') {
@@ -206,12 +275,17 @@ class UcReportController extends Controller
             if (!empty($yearInts)) {
                 $q->whereIn('vehicle_year', $yearInts);
             }
-            if ($search !== '') {
-                $like = '%' . $search . '%';
-                $q->where(function ($w) use ($like) {
-                    $w->where('nopol_norm', 'like', $like)
-                        ->orWhere('odoo_order_name', 'like', $like)
-                        ->orWhere('customer_name', 'like', $like);
+            if (!empty($searchTerms)) {
+                $q->where(function ($outer) use ($searchTerms) {
+                    foreach ($searchTerms as $term) {
+                        $like = '%' . $term['raw'] . '%';
+                        $alnumLike = strlen($term['alnum']) >= 3 ? ('%' . $term['alnum'] . '%') : null;
+                        $outer->orWhere(function ($w) use ($like, $alnumLike) {
+                            $w->where('nopol_norm', 'like', $alnumLike ?? $like)
+                                ->orWhere('odoo_order_name', 'like', $like)
+                                ->orWhere('customer_name', 'like', $like);
+                        });
+                    }
                 });
             }
             $page = $q->paginate($perPage);
@@ -237,13 +311,18 @@ class UcReportController extends Controller
             if (!empty($yearInts)) {
                 $q->whereIn('vehicle_year', $yearInts);
             }
-            if ($search !== '') {
-                $like = '%' . $search . '%';
-                $q->where(function ($w) use ($like) {
-                    $w->where('nopol_norm', 'like', $like)
-                        ->orWhere('invoice_name', 'like', $like)
-                        ->orWhere('customer_name', 'like', $like)
-                        ->orWhere('odoo_order_name', 'like', $like);
+            if (!empty($searchTerms)) {
+                $q->where(function ($outer) use ($searchTerms) {
+                    foreach ($searchTerms as $term) {
+                        $like = '%' . $term['raw'] . '%';
+                        $alnumLike = strlen($term['alnum']) >= 3 ? ('%' . $term['alnum'] . '%') : null;
+                        $outer->orWhere(function ($w) use ($like, $alnumLike) {
+                            $w->where('nopol_norm', 'like', $alnumLike ?? $like)
+                                ->orWhere('invoice_name', 'like', $like)
+                                ->orWhere('customer_name', 'like', $like)
+                                ->orWhere('odoo_order_name', 'like', $like);
+                        });
+                    }
                 });
             }
             $sumAmount = (float) (clone $q)->sum('price_subtotal');
@@ -271,7 +350,7 @@ class UcReportController extends Controller
             $q = UcRentcarService::query()
                 ->select([
                     'id', 'nopol_norm', 'chassis_norm', 'tahun_unit', 'nomor_job',
-                    'tanggal_job', 'nama_supplier', 'kode_sup', 'keterangan', 'harga_total',
+                    'tanggal_job', 'nama_supplier', 'kode_sup', 'keterangan', 'harga_total', 'harga_pajak',
                 ])
                 ->where('import_id', $activeSvcId)
                 ->orderByDesc('tanggal_job')
@@ -279,17 +358,22 @@ class UcReportController extends Controller
             if (!empty($yearInts)) {
                 $q->whereIn('tahun_unit', $yearInts);
             }
-            if ($search !== '') {
-                $like = '%' . $search . '%';
-                $q->where(function ($w) use ($like) {
-                    $w->where('nopol_norm', 'like', $like)
-                        ->orWhere('chassis_norm', 'like', $like)
-                        ->orWhere('nomor_job', 'like', $like)
-                        ->orWhere('nama_supplier', 'like', $like)
-                        ->orWhere('keterangan', 'like', $like);
+            if (!empty($searchTerms)) {
+                $q->where(function ($outer) use ($searchTerms) {
+                    foreach ($searchTerms as $term) {
+                        $like = '%' . $term['raw'] . '%';
+                        $alnumLike = strlen($term['alnum']) >= 3 ? ('%' . $term['alnum'] . '%') : null;
+                        $outer->orWhere(function ($w) use ($like, $alnumLike) {
+                            $w->where('nopol_norm', 'like', $alnumLike ?? $like)
+                                ->orWhere('chassis_norm', 'like', $alnumLike ?? $like)
+                                ->orWhere('nomor_job', 'like', $like)
+                                ->orWhere('nama_supplier', 'like', $like)
+                                ->orWhere('keterangan', 'like', $like);
+                        });
+                    }
                 });
             }
-            $sumAmount = (float) (clone $q)->sum('harga_total');
+            $sumAmount = (float) (clone $q)->sum(DB::raw('harga_total + harga_pajak'));
             $page = $q->paginate($perPage);
             return response()->json([
                 'data' => $page->items(),
@@ -300,7 +384,7 @@ class UcReportController extends Controller
             ]);
         }
 
-        // Default: repairs (Odoo >= 2026-01-01)
+        // Default: repairs (Odoo >= 2026-01-01, incl. PPN via amount_total)
         $q = UcPureOdooRepair::query()
             ->select([
                 'id', 'nopol_norm', 'vehicle_year', 'jo_name', 'effective_date',
@@ -312,17 +396,22 @@ class UcReportController extends Controller
         if (!empty($yearInts)) {
             $q->whereIn('vehicle_year', $yearInts);
         }
-        if ($search !== '') {
-            $like = '%' . $search . '%';
-            $q->where(function ($w) use ($like) {
-                $w->where('nopol_norm', 'like', $like)
-                    ->orWhere('jo_name', 'like', $like)
-                    ->orWhere('vendor_bill_names', 'like', $like)
-                    ->orWhere('vendor_name', 'like', $like)
-                    ->orWhere('notes', 'like', $like);
+        if (!empty($searchTerms)) {
+            $q->where(function ($outer) use ($searchTerms) {
+                foreach ($searchTerms as $term) {
+                    $like = '%' . $term['raw'] . '%';
+                    $alnumLike = strlen($term['alnum']) >= 3 ? ('%' . $term['alnum'] . '%') : null;
+                    $outer->orWhere(function ($w) use ($like, $alnumLike) {
+                        $w->where('nopol_norm', 'like', $alnumLike ?? $like)
+                            ->orWhere('jo_name', 'like', $like)
+                            ->orWhere('vendor_bill_names', 'like', $like)
+                            ->orWhere('vendor_name', 'like', $like)
+                            ->orWhere('notes', 'like', $like);
+                    });
+                }
             });
         }
-        $sumAmount = (float) (clone $q)->sum('amount_untaxed');
+        $sumAmount = (float) (clone $q)->sum('amount_total');
         $page = $q->paginate($perPage);
 
         return response()->json([
@@ -376,7 +465,7 @@ class UcReportController extends Controller
         $masterId = (int) (UcRentcarImport::where('status', 'active')->max('id') ?? 0);
         $svcId = (int) (UcRentcarServiceImport::where('status', 'active')->max('id') ?? 0);
         $cacheKey = sprintf(
-            'uc_bench261_v4_%s_%s_%s_%s_%d_%d_%d_%d_%d',
+            'uc_bench261_v5_%s_%s_%s_%s_%d_%d_%d_%d_%d',
             $cutoff,
             $interestMode,
             $ratesHash,
