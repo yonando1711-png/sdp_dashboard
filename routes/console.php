@@ -27,6 +27,9 @@ try {
             'daily' => $command->daily(),
             default => $command->daily(),
         };
+
+        // Uncovered Cost Hourly Auto-Sync at :30 (staggered away from :00 odoo:sync, sk:auto-generate & backups)
+        Schedule::command('uc:sync')->cron('30 * * * *')->withoutOverlapping()->runInBackground();
     }
 
     // Auto Surat Kuasa Generation Schedule (separate from odoo:sync)

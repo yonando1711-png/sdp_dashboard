@@ -40,7 +40,6 @@ UNINVOICED_*.md
 
 # Local debug/scratch scripts
 /scratch/
-routes/uncovered_cost.php
 
 # Security: ignore data dumps and spreadsheets
 odoo_debug_output.json
