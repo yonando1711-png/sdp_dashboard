@@ -122,16 +122,41 @@
                 Benchmark Test (261 Unit)
             </button>
 
-            <a :href="exportUrl"
-               class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-md cursor-pointer"
-               style="background:#059669;color:#ffffff;">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
-                </svg>
-                <span>Download Master Excel (.xlsx)</span>
-                <span class="px-1.5 py-0.5 rounded bg-black/20 text-[10px] font-extrabold"
-                      x-text="fmt(filteredUnits.length) + ' Unit'"></span>
-            </a>
+            <form method="POST" action="{{ route('uc.report.export') }}" class="inline">
+                @csrf
+                <template x-for="yr in selectedYears" :key="'ex-yr-' + yr">
+                    <input type="hidden" name="vehicle_years[]" :value="yr">
+                </template>
+                <template x-for="kg in selectedKeygroups" :key="'ex-kg-' + kg">
+                    <input type="hidden" name="keygroups[]" :value="kg">
+                </template>
+                <template x-for="vt in selectedVehicleTypes" :key="'ex-vt-' + vt">
+                    <input type="hidden" name="vehicle_types[]" :value="vt">
+                </template>
+                <input type="hidden" name="search" :value="searchQuery">
+                @if(!empty($filters['cutoff_date']))
+                    <input type="hidden" name="cutoff_date" value="{{ $filters['cutoff_date'] }}">
+                @endif
+                <input type="hidden" name="interest_mode" value="{{ $interestMode }}">
+                @if($interestMode === 'manual')
+                    @for($yr = 1; $yr <= 6; $yr++)
+                        <input type="hidden" name="manual_rates[{{ $yr }}]" :value="uiManualRates[{{ $yr }}] ?? ''">
+                    @endfor
+                @endif
+                @if(!empty($filters['include_excluded']))
+                    <input type="hidden" name="include_excluded" value="1">
+                @endif
+                <button type="submit"
+                        class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-md cursor-pointer"
+                        style="background:#059669;color:#ffffff;">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                    </svg>
+                    <span>Download Master Excel (.xlsx)</span>
+                    <span class="px-1.5 py-0.5 rounded bg-black/20 text-[10px] font-extrabold"
+                          x-text="fmt(filteredUnits.length) + ' Unit'"></span>
+                </button>
+            </form>
         </div>
     </div>
 
@@ -273,10 +298,16 @@
             </div>
         </div>
 
-        <div class="flex-1" style="min-width:210px;">
-            <input type="text" x-model="searchQuery" @input.debounce.250ms="applyFilter()"
-                   placeholder="Cari NOPOL / No. Rangka (Chassis) / Customer / Tipe Mobil..."
-                   class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs">
+        <div class="flex-1 relative" style="min-width:240px;">
+            <input type="text" x-model="searchQuery"
+                   @input.debounce.250ms="applyFilter()"
+                   @paste="handleSearchPaste($event)"
+                   placeholder="Cari NOPOL (bisa banyak: pisah koma / paste kolom Excel) / Chassis / Customer..."
+                   class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs"
+                   :class="searchTermCount > 1 ? 'pr-20' : ''">
+            <span x-show="searchTermCount > 1" x-cloak
+                  class="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/70 dark:text-indigo-200 pointer-events-none"
+                  x-text="searchTermCount + ' filter'"></span>
         </div>
 
         <form method="POST" action="{{ route('uc.report.apply-mode') }}" class="flex flex-wrap items-center gap-2">
@@ -616,8 +647,8 @@
             <div class="text-sm font-bold text-slate-800 dark:text-slate-100">
                 <span x-show="activeMainTab === 'contracts'">Detail Kontrak Sewa Odoo (sale.order)</span>
                 <span x-show="activeMainTab === 'invoices'">Detail Paid Invoices Odoo &ge; 2026-01-01</span>
-                <span x-show="activeMainTab === 'repairs'">Detail Servis JO Odoo &ge; 2026-01-01 (repair.order close)</span>
-                <span x-show="activeMainTab === 'repairs_rc'">Detail Servis JO Rentcar &le; 2025-12-30 (Imported)</span>
+                <span x-show="activeMainTab === 'repairs'">Detail Servis JO Odoo &ge; 2026-01-01 (repair.order close + done, incl. PPN)</span>
+                <span x-show="activeMainTab === 'repairs_rc'">Detail Servis JO Rentcar &le; 2025-12-30 (Imported, incl. PPN)</span>
                 <span class="ml-2 text-xs font-normal text-slate-500" x-text="'(' + fmt(detailTab.total) + ' baris' + (detailTab.sum_amount !== null ? (' | Total Rp ' + fmt(detailTab.sum_amount)) : '') + ')'"></span>
             </div>
             <div class="flex items-center gap-2 text-xs">
@@ -705,8 +736,8 @@
                             <td class="capitalize" x-text="r.repair_type || '-'"></td>
                             <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;" x-text="r.vendor_name || '-'"></td>
                             <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;" :title="r.notes || ''" x-text="r.notes || '-'"></td>
-                            <td class="uc-num font-bold" style="color:#d97706;" x-text="fmt(r.amount_untaxed)"></td>
-                            <td class="uc-num" x-text="fmt(r.amount_total)"></td>
+                            <td class="uc-num" x-text="fmt(r.amount_untaxed)"></td>
+                            <td class="uc-num font-bold" style="color:#d97706;" x-text="fmt(r.amount_total)"></td>
                         </tr>
                     </template>
                 </tbody>
@@ -719,7 +750,7 @@
                 <thead>
                     <tr>
                         <th>NOPOL</th><th>CHASSIS</th><th>THN</th><th>NO. JOB</th><th>TGL JOB</th>
-                        <th>SUPPLIER</th><th>KETERANGAN</th><th class="uc-num">HARGA TOTAL (DPP)</th>
+                        <th>SUPPLIER</th><th>KETERANGAN</th><th class="uc-num">DPP</th><th class="uc-num">TOTAL (INCL. PPN)</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -732,7 +763,8 @@
                             <td x-text="r.tanggal_job ? String(r.tanggal_job).slice(0,10) : '-'"></td>
                             <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;" x-text="r.nama_supplier || r.kode_sup || '-'"></td>
                             <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;" :title="r.keterangan || ''" x-text="r.keterangan || '-'"></td>
-                            <td class="uc-num font-bold" style="color:#d97706;" x-text="fmt(r.harga_total)"></td>
+                            <td class="uc-num" x-text="fmt(r.harga_total)"></td>
+                            <td class="uc-num font-bold" style="color:#d97706;" x-text="fmt(Number(r.harga_total || 0) + Number(r.harga_pajak || 0))"></td>
                         </tr>
                     </template>
                 </tbody>
@@ -1487,6 +1519,37 @@ function uncoveredCostApp() {
             this.applyFilter();
         },
 
+        parseSearchTerms(rawStr) {
+            if (!rawStr || !String(rawStr).trim()) return [];
+            const parts = String(rawStr).toUpperCase().split(/[,;|\r\n\t]+/);
+            const out = [];
+            for (let i = 0; i < parts.length; i++) {
+                const raw = parts[i].trim();
+                if (!raw) continue;
+                const alnum = raw.replace(/[^A-Z0-9]/g, '');
+                out.push({ raw, alnum });
+            }
+            return out;
+        },
+
+        get searchTermCount() {
+            return this.parseSearchTerms(this.searchQuery).length;
+        },
+
+        handleSearchPaste(evt) {
+            const txt = (evt.clipboardData || window.clipboardData)?.getData('text') || '';
+            if (/[\r\n\t]/.test(txt)) {
+                evt.preventDefault();
+                const cleaned = txt
+                    .split(/[\r\n\t,;]+/)
+                    .map(s => s.trim())
+                    .filter(Boolean)
+                    .join(', ');
+                this.searchQuery = cleaned;
+                this.applyFilter();
+            }
+        },
+
         applyFilter() {
             let res = this.rawUnits;
             if (this.selectedYears && this.selectedYears.length > 0) {
@@ -1501,8 +1564,8 @@ function uncoveredCostApp() {
                 const vtSet = new Set(this.selectedVehicleTypes.map(v => String(v).toUpperCase().trim()));
                 res = res.filter(u => vtSet.has(String(u.product_name || '').toUpperCase().trim()));
             }
-            if (this.searchQuery && this.searchQuery.trim() !== '') {
-                const q = this.searchQuery.toUpperCase().trim();
+            const terms = this.parseSearchTerms(this.searchQuery);
+            if (terms.length > 0) {
                 res = res.filter(u => {
                     const text = [
                         u.lot_name || '',
@@ -1512,11 +1575,23 @@ function uncoveredCostApp() {
                         u.product_name || '',
                         u.keygroup || ''
                     ].join(' ').toUpperCase();
-                    return text.includes(q);
+                    const plateAlnum = String(u.nopol_norm || u.lot_name || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                    const chassisAlnum = String(u.chassis || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                    for (let i = 0; i < terms.length; i++) {
+                        const t = terms[i];
+                        if (text.includes(t.raw)) return true;
+                        if (t.alnum.length >= 3 && (plateAlnum.includes(t.alnum) || chassisAlnum.includes(t.alnum))) {
+                            return true;
+                        }
+                    }
+                    return false;
                 });
             }
             this.filteredUnits = res;
             this.unitPage = 1;
+            if (this.activeMainTab !== 'units' && this.activeMainTab !== 'summary') {
+                this.loadDetailTab(this.activeMainTab, 1);
+            }
         },
 
         clearManualRates() {

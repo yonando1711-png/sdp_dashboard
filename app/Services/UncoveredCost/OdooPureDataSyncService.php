@@ -664,17 +664,17 @@ class OdooPureDataSyncService
     }
 
     /**
-     * Step 4: Sync ALL Closed Service JOs (repair.order state='close', lot_id != False).
-     * Live-verified:
-     *  - External JOs (vendor_bill_ids non-empty): sum posted in_invoice bills -> amount_untaxed, amount_tax, amount_total, invoice_date.
-     *  - Internal JOs (vendor_bill_ids empty): sum repair.order.line -> (price_subtotal > 0 ? price_subtotal : quantity * price_unit).
+     * Step 4: Sync Closed & Done Service JOs (repair.order state IN ('close', 'done'), lot_id != False),
+     * matching sdp-maintenance Operational Cost logic (includes PPN via amount_total).
+     *  - External JOs with posted vendor bills: sum posted in_invoice/in_refund bills -> amount_untaxed, amount_tax, amount_total, invoice_date.
+     *  - Internal JOs OR external 'done' JOs without posted vendor bills: fallback to repair.order.line -> (price_subtotal > 0 ? price_subtotal : quantity * price_unit).
      */
     private function syncRepairs(UcSyncRun $run, Carbon $runStartedAt, array $lookups): array
     {
         $repairs = $this->fetchAllPaginated(
             'repair.order',
             [[
-                ['state', '=', 'close'],
+                ['state', 'in', ['close', 'done']],
                 ['lot_id', '!=', false],
             ]],
             [
@@ -686,23 +686,15 @@ class OdooPureDataSyncService
             fn (int $fetched, int $total) => $this->updateProgress(
                 $run,
                 71 + (int) round(6 * min(1, $fetched / max(1, $total))),
-                "Step 4/5: Fetching closed repair orders ({$fetched}/{$total})..."
+                "Step 4/5: Fetching repair orders ({$fetched}/{$total})..."
             )
         );
 
         $allBillIds = [];
-        $allInternalLineIds = [];
         foreach ($repairs as $rep) {
             $bIds = is_array($rep['vendor_bill_ids'] ?? null) ? $rep['vendor_bill_ids'] : [];
-            if (!empty($bIds)) {
-                foreach ($bIds as $bid) {
-                    $allBillIds[(int) $bid] = true;
-                }
-            } else {
-                $lIds = is_array($rep['order_line_ids'] ?? null) ? $rep['order_line_ids'] : [];
-                foreach ($lIds as $lid) {
-                    $allInternalLineIds[(int) $lid] = true;
-                }
+            foreach ($bIds as $bid) {
+                $allBillIds[(int) $bid] = true;
             }
         }
 
@@ -718,9 +710,30 @@ class OdooPureDataSyncService
             }
         }
 
-        $this->updateProgress($run, 82, 'Step 4/5: Reading ' . count($allInternalLineIds) . ' internal repair lines...');
+        // Collect order_line_ids for ALL repairs that have zero posted vendor bills
+        // (both internal repairs and 'done' external JOs whose bill is still draft/missing).
+        $allFallbackLineIds = [];
+        foreach ($repairs as $rep) {
+            $bIds = is_array($rep['vendor_bill_ids'] ?? null) ? $rep['vendor_bill_ids'] : [];
+            $hasPostedBill = false;
+            foreach ($bIds as $bid) {
+                $b = $billsById[(int) $bid] ?? null;
+                if ($b !== null && ($b['state'] ?? '') === 'posted' && in_array((string) ($b['move_type'] ?? ''), ['in_invoice', 'in_refund'], true)) {
+                    $hasPostedBill = true;
+                    break;
+                }
+            }
+            if (!$hasPostedBill) {
+                $lIds = is_array($rep['order_line_ids'] ?? null) ? $rep['order_line_ids'] : [];
+                foreach ($lIds as $lid) {
+                    $allFallbackLineIds[(int) $lid] = true;
+                }
+            }
+        }
+
+        $this->updateProgress($run, 82, 'Step 4/5: Reading ' . count($allFallbackLineIds) . ' repair order lines (internal / unbilled)...');
         $linesById = [];
-        foreach (array_chunk(array_keys($allInternalLineIds), 500) as $lChunk) {
+        foreach (array_chunk(array_keys($allFallbackLineIds), 500) as $lChunk) {
             $recs = $this->odoo->execute('repair.order.line', 'read', [
                 $lChunk,
                 ['id', 'quantity', 'price_unit', 'price_subtotal'],
