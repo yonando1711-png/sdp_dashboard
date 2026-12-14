@@ -12,6 +12,7 @@ use Maatwebsite\Excel\Events\AfterSheet;
 use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder;
+use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
@@ -61,6 +62,34 @@ class UninvoicedAccountingDetailedExport extends DefaultValueBinder implements F
     public function title(): string
     {
         return 'Detailed Audit';
+    }
+
+    /**
+     * Convert date string (d/m/Y, Y-m-d, or d-m-Y) into a real Excel date serial number.
+     */
+    protected function toExcelDate(?string $dateStr)
+    {
+        $raw = trim((string) $dateStr);
+        if ($raw === '' || $raw === '-') {
+            return '';
+        }
+
+        foreach (['!d/m/Y', '!Y-m-d', '!d-m-Y'] as $fmt) {
+            try {
+                $dt = Carbon::createFromFormat($fmt, $raw);
+                if ($dt !== false) {
+                    return ExcelDate::dateTimeToExcel($dt);
+                }
+            } catch (\Throwable $e) {
+                // try next format
+            }
+        }
+
+        try {
+            return ExcelDate::dateTimeToExcel(Carbon::parse($raw)->startOfDay());
+        } catch (\Throwable $e) {
+            return $raw;
+        }
     }
 
     protected function buildRows(): void
@@ -130,16 +159,16 @@ class UninvoicedAccountingDetailedExport extends DefaultValueBinder implements F
                 (string) ($item['chassis'] ?? ''),
                 $item['model'] ?? '',
                 $item['tahun'] ?? '',
-                $item['actual_start'] ?? $item['start_period_formatted'] ?? '',
-                $item['actual_end'] ?? $item['end_period_formatted'] ?? '',
-                $item['ddtstr_formatted'] ?? $item['ddtstr'] ?? '',
-                $item['ddtend_formatted'] ?? $item['ddtend'] ?? '',
+                $this->toExcelDate($item['actual_start'] ?? $item['start_period_formatted'] ?? null),
+                $this->toExcelDate($item['actual_end'] ?? $item['end_period_formatted'] ?? null),
+                $this->toExcelDate($item['ddtstr_formatted'] ?? $item['ddtstr'] ?? null),
+                $this->toExcelDate($item['ddtend_formatted'] ?? $item['ddtend'] ?? null),
                 $durationQty,
                 $hgSw,
                 $totalGross,
                 $item['status_label'] ?? '',
                 $item['invoice_number'] ?? '-',
-                $item['invoice_date'] ?? '-',
+                $this->toExcelDate($item['invoice_date'] ?? null),
                 $item['realization_str'] ?? '-',
                 $item['invoice_period'] ?? '',
                 $item['rental_status'] ?? '',
@@ -227,13 +256,22 @@ class UninvoicedAccountingDetailedExport extends DefaultValueBinder implements F
 
                 // Center columns:
                 // A: No., B: Kode Cust, D: Nomor SO, E: Nomor PO, F: Nomor Kontrak, G: Nopol,
-                // J: Tahun Mobil, K: Actual Start, L: Actual End, M: Uninvoiced Start, N: Uninvoiced End,
-                // O: Duration, R: Status per Cutoff, S: Nomor Invoice Odoo, T: Tanggal Invoice Odoo,
+                // J: Tahun Mobil, O: Duration, R: Status per Cutoff, S: Nomor Invoice Odoo,
                 // V: Invoice Period, W: Rental Status, Y: Invoice PIC
-                $centerCols = ['A', 'B', 'D', 'E', 'F', 'G', 'J', 'K', 'L', 'M', 'N', 'O', 'R', 'S', 'T', 'V', 'W', 'Y'];
+                $centerCols = ['A', 'B', 'D', 'E', 'F', 'G', 'J', 'O', 'R', 'S', 'V', 'W', 'Y'];
                 foreach ($centerCols as $cCol) {
                     $sheet->getStyle("{$cCol}{$firstRow}:{$cCol}{$lastRow}")
                         ->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+                }
+
+                // Real Excel date format (d-mmm-yy, right-aligned) matching Summary Rented Vehicle:
+                // K: Actual Start, L: Actual End, M: Uninvoiced Start, N: Uninvoiced End, T: Tanggal Invoice Odoo
+                $dateEndRow = max($firstRow, $lastRow - 1);
+                foreach (['K', 'L', 'M', 'N', 'T'] as $dCol) {
+                    $sheet->getStyle("{$dCol}{$firstRow}:{$dCol}{$dateEndRow}")
+                        ->getNumberFormat()->setFormatCode('d-mmm-yy');
+                    $sheet->getStyle("{$dCol}{$firstRow}:{$dCol}{$dateEndRow}")
+                        ->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
                 }
 
                 // Explicit text format for identification columns (guarantees Excel never converts PO/SO/Chassis to scientific notation)
