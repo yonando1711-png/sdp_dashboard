@@ -17,6 +17,7 @@ Route::middleware(['auth', CheckMenuPermission::class . ':uncovered-cost'])->gro
     Route::get('/uncovered-cost/benchmark-261/export', [UcReportController::class, 'exportBenchmark261'])->middleware('throttle:20,1')->name('uc.report.benchmark261.export');
     Route::get('/uncovered-cost/unit/{key}', [UcReportController::class, 'unitDetail'])->name('uc.report.unit');
     Route::match(['get', 'post'], '/uncovered-cost/export', [UcReportController::class, 'exportExcel'])->middleware('throttle:20,1')->name('uc.report.export');
+    Route::post('/uncovered-cost/parse-nopol-excel', [UcReportController::class, 'parseNopolExcel'])->middleware('throttle:30,1')->name('uc.report.parse-nopol-excel');
 });
 
 // Uncovered Cost - IT Admin Utilities (Rentcar Import, Odoo Sync, Benchmark Management)

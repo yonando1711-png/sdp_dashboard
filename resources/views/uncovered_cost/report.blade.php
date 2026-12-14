@@ -298,16 +298,71 @@
             </div>
         </div>
 
-        <div class="flex-1 relative" style="min-width:240px;">
-            <input type="text" x-model="searchQuery"
-                   @input.debounce.250ms="applyFilter()"
-                   @paste="handleSearchPaste($event)"
-                   placeholder="Cari NOPOL (bisa banyak: pisah koma / paste kolom Excel) / Chassis / Customer..."
-                   class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs"
-                   :class="searchTermCount > 1 ? 'pr-20' : ''">
-            <span x-show="searchTermCount > 1" x-cloak
-                  class="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/70 dark:text-indigo-200 pointer-events-none"
-                  x-text="searchTermCount + ' filter'"></span>
+        <div class="flex-1 flex items-center gap-2" style="min-width:280px;">
+            <div class="flex-1 relative">
+                <input type="text" x-model="searchQuery"
+                       @input.debounce.250ms="onManualSearchInput()"
+                       @paste="handleSearchPaste($event)"
+                       placeholder="Cari NOPOL (bisa banyak: pisah koma / paste / import Excel) / Chassis / Customer..."
+                       class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs"
+                       :class="searchTermCount > 1 ? 'pr-24' : (searchQuery ? 'pr-8' : '')">
+                <div class="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                    <span x-show="searchTermCount > 1" x-cloak
+                          class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/70 dark:text-indigo-200 pointer-events-none"
+                          x-text="searchTermCount + ' filter'"></span>
+                    <button type="button" x-show="searchQuery && searchQuery.trim() !== ''" x-cloak
+                            @click="clearSearchQuery()"
+                            title="Hapus pencarian"
+                            class="w-5 h-5 rounded-full flex items-center justify-center text-slate-400 hover:text-rose-500 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-xs font-bold cursor-pointer">&times;</button>
+                </div>
+            </div>
+
+            <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-emerald-500/40 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 cursor-pointer shrink-0 transition-colors"
+                   :class="nopolImport.loading ? 'opacity-50 pointer-events-none' : ''"
+                   title="Upload file Excel/CSV (.xlsx/.xls/.csv) berisi daftar NOPOL untuk langsung memfilter tabel & export">
+                <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path>
+                </svg>
+                <span x-text="nopolImport.loading ? 'Membaca...' : 'Import NOPOL (.xlsx)'"></span>
+                <input type="file" accept=".xlsx,.xls,.csv,.txt" class="hidden" @change="uploadNopolExcel($event)">
+            </label>
+        </div>
+
+        <!-- Imported NOPOL Excel Audit Strip -->
+        <div x-show="nopolImport.filename || nopolImport.error" x-cloak
+             class="w-full basis-full rounded-lg px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
+             :class="nopolImport.error ? 'bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300' : 'bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300/70 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200'">
+            <div class="flex flex-wrap items-center gap-2">
+                <template x-if="nopolImport.error">
+                    <span class="font-semibold" x-text="nopolImport.error"></span>
+                </template>
+                <template x-if="!nopolImport.error && nopolImport.filename">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="font-bold" x-text="'Excel: ' + nopolImport.filename"></span>
+                        <span class="text-[11px] opacity-80" x-text="'(' + (nopolImport.detectedColumn || 'Auto') + ')'"></span>
+                        <span>&bull;</span>
+                        <span class="font-bold" x-text="nopolImport.importedPlates.length + ' NOPOL terdeteksi'"></span>
+                        <span>&bull;</span>
+                        <span class="font-bold text-emerald-700 dark:text-emerald-300" x-text="fmt(filteredUnits.length) + ' cocok di tabel'"></span>
+                        <template x-if="nopolImport.missingPlates.length > 0">
+                            <button type="button" @click="nopolImport.showMissing = !nopolImport.showMissing"
+                                    class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 hover:underline cursor-pointer">
+                                <span x-text="nopolImport.missingPlates.length + ' tidak ditemukan'"></span>
+                                <span x-text="nopolImport.showMissing ? ' (sembunyikan)' : ' (lihat daftar)'"></span>
+                            </button>
+                        </template>
+                    </div>
+                </template>
+            </div>
+            <button type="button" @click="clearSearchQuery()"
+                    class="text-[11px] font-bold text-slate-500 hover:text-rose-500 cursor-pointer">
+                Hapus Import &times;
+            </button>
+            <div x-show="nopolImport.showMissing && nopolImport.missingPlates.length > 0" x-cloak
+                 class="w-full basis-full pt-1.5 mt-1 border-t border-amber-300/50 dark:border-amber-800/50 text-[11px] text-amber-800 dark:text-amber-200 font-mono break-all">
+                <span class="font-sans font-bold">NOPOL tidak ada di data saat ini:</span>
+                <span x-text="nopolImport.missingPlates.join(', ')"></span>
+            </div>
         </div>
 
         <form method="POST" action="{{ route('uc.report.apply-mode') }}" class="flex flex-wrap items-center gap-2">
@@ -1239,6 +1294,15 @@ function uncoveredCostApp() {
         kgSearch: '',
         vtSearch: '',
         searchQuery: @json($filters['search'] ?? ''),
+        nopolImport: {
+            loading: false,
+            error: '',
+            filename: '',
+            detectedColumn: '',
+            importedPlates: [],
+            missingPlates: [],
+            showMissing: false,
+        },
         uiInterestMode: @js($interestMode),
         uiManualRates: {
             1: @js($manualRates[1] ?? ''),
@@ -1550,6 +1614,96 @@ function uncoveredCostApp() {
             }
         },
 
+        onManualSearchInput() {
+            if (!this.searchQuery || this.searchQuery.trim() === '') {
+                this.resetNopolImportState();
+            }
+            this.applyFilter();
+        },
+
+        resetNopolImportState() {
+            this.nopolImport.error = '';
+            this.nopolImport.filename = '';
+            this.nopolImport.detectedColumn = '';
+            this.nopolImport.importedPlates = [];
+            this.nopolImport.missingPlates = [];
+            this.nopolImport.showMissing = false;
+        },
+
+        clearSearchQuery() {
+            this.searchQuery = '';
+            this.resetNopolImportState();
+            this.applyFilter();
+        },
+
+        uploadNopolExcel(event) {
+            const file = event.target.files && event.target.files[0];
+            if (!file) return;
+            this.nopolImport.loading = true;
+            this.nopolImport.error = '';
+            this.nopolImport.showMissing = false;
+
+            const fd = new FormData();
+            fd.append('file', file);
+
+            fetch('{{ route('uc.report.parse-nopol-excel') }}', {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': '{{ csrf_token() }}',
+                },
+                body: fd,
+            })
+                .then(async (r) => {
+                    const data = await r.json().catch(() => ({}));
+                    if (!r.ok || !data.ok) {
+                        const firstErr = data.errors && Object.values(data.errors)[0] && Object.values(data.errors)[0][0];
+                        throw new Error(data.error || firstErr || data.message || ('HTTP ' + r.status));
+                    }
+                    return data;
+                })
+                .then((res) => {
+                    const list = Array.isArray(res.nopols) ? res.nopols : [];
+                    this.nopolImport.filename = res.filename || file.name;
+                    this.nopolImport.detectedColumn = res.detected_column || '';
+                    this.nopolImport.importedPlates = list;
+                    this.searchQuery = list.join(', ');
+                    this.applyFilter();
+                    this.recomputeMissingImportedPlates();
+                })
+                .catch((err) => {
+                    this.resetNopolImportState();
+                    this.nopolImport.error = err.message || 'Gagal membaca file Excel NOPOL.';
+                })
+                .finally(() => {
+                    this.nopolImport.loading = false;
+                    event.target.value = '';
+                });
+        },
+
+        recomputeMissingImportedPlates() {
+            if (!this.nopolImport.importedPlates || this.nopolImport.importedPlates.length === 0) {
+                this.nopolImport.missingPlates = [];
+                return;
+            }
+            const foundSet = new Set();
+            for (let i = 0; i < this.filteredUnits.length; i++) {
+                const u = this.filteredUnits[i];
+                const p1 = String(u.nopol_norm || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                const p2 = String(u.lot_name || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                if (p1) foundSet.add(p1);
+                if (p2) foundSet.add(p2);
+            }
+            const missing = [];
+            for (let i = 0; i < this.nopolImport.importedPlates.length; i++) {
+                const pl = String(this.nopolImport.importedPlates[i]).toUpperCase().replace(/[^A-Z0-9]/g, '');
+                if (pl && !foundSet.has(pl)) {
+                    missing.push(this.nopolImport.importedPlates[i]);
+                }
+            }
+            this.nopolImport.missingPlates = missing;
+        },
+
         applyFilter() {
             let res = this.rawUnits;
             if (this.selectedYears && this.selectedYears.length > 0) {
@@ -1566,7 +1720,16 @@ function uncoveredCostApp() {
             }
             const terms = this.parseSearchTerms(this.searchQuery);
             if (terms.length > 0) {
+                const alnumSet = new Set();
+                for (let i = 0; i < terms.length; i++) {
+                    if (terms[i].alnum.length >= 4) alnumSet.add(terms[i].alnum);
+                }
                 res = res.filter(u => {
+                    const plateAlnum = String(u.nopol_norm || u.lot_name || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                    const chassisAlnum = String(u.chassis || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                    if (alnumSet.size > 0 && (alnumSet.has(plateAlnum) || alnumSet.has(chassisAlnum))) {
+                        return true;
+                    }
                     const text = [
                         u.lot_name || '',
                         u.nopol_norm || '',
@@ -1575,8 +1738,6 @@ function uncoveredCostApp() {
                         u.product_name || '',
                         u.keygroup || ''
                     ].join(' ').toUpperCase();
-                    const plateAlnum = String(u.nopol_norm || u.lot_name || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-                    const chassisAlnum = String(u.chassis || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
                     for (let i = 0; i < terms.length; i++) {
                         const t = terms[i];
                         if (text.includes(t.raw)) return true;
@@ -1589,6 +1750,9 @@ function uncoveredCostApp() {
             }
             this.filteredUnits = res;
             this.unitPage = 1;
+            if (this.nopolImport.importedPlates && this.nopolImport.importedPlates.length > 0) {
+                this.recomputeMissingImportedPlates();
+            }
             if (this.activeMainTab !== 'units' && this.activeMainTab !== 'summary') {
                 this.loadDetailTab(this.activeMainTab, 1);
             }

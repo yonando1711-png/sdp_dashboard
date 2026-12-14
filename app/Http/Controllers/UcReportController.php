@@ -18,9 +18,14 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\View\View;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Reader\Xls;
+use PhpOffice\PhpSpreadsheet\Reader\Xlsx;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use ZipArchive;
 
 /**
  * Unified Hybrid Uncovered Cost Report Controller
@@ -174,6 +179,252 @@ class UcReportController extends Controller
         $tmpPath = $exporter->generateToTempFile($dataset);
 
         return response()->download($tmpPath, $fileName)->deleteFileAfterSend(true);
+    }
+
+    /**
+     * Auto-detect and extract vehicle license plates (NOPOL) from an uploaded .xlsx/.xls/.csv/.txt file
+     * without saving the file to disk, so users can bulk-filter & export Uncovered Cost immediately.
+     */
+    public function parseNopolExcel(Request $request): JsonResponse
+    {
+        $request->validate([
+            'file' => [
+                'required',
+                'file',
+                'max:5120', // 5 MB max
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    $ext = strtolower((string) $value->getClientOriginalExtension());
+                    if (!in_array($ext, ['xlsx', 'xls', 'csv', 'txt'], true)) {
+                        $fail('File harus berformat .xlsx, .xls, .csv, atau .txt.');
+                        return;
+                    }
+                    if (in_array($ext, ['xlsx', 'xls'], true)) {
+                        $realPath = $value->getRealPath();
+                        $fh = $realPath ? @fopen($realPath, 'rb') : false;
+                        if ($fh === false) {
+                            $fail('Gagal membaca file Excel.');
+                            return;
+                        }
+                        $magic = fread($fh, 4);
+                        fclose($fh);
+                        if ($ext === 'xlsx') {
+                            if (!str_starts_with((string) $magic, "PK\x03\x04")) {
+                                $fail('Header file .xlsx tidak valid (bukan arsip .xlsx asli).');
+                                return;
+                            }
+                            if (class_exists(ZipArchive::class)) {
+                                $zip = new ZipArchive();
+                                if ($zip->open($realPath) !== true) {
+                                    $fail('File .xlsx rusak atau tidak dapat dibuka.');
+                                    return;
+                                }
+                                if ($zip->numFiles > 500) {
+                                    $zip->close();
+                                    $fail('Struktur file .xlsx terlalu kompleks untuk diproses.');
+                                    return;
+                                }
+                                $uncompressedBytes = 0;
+                                for ($zi = 0; $zi < $zip->numFiles; $zi++) {
+                                    $stat = $zip->statIndex($zi);
+                                    if (is_array($stat)) {
+                                        $uncompressedBytes += (int) ($stat['size'] ?? 0);
+                                        if ($uncompressedBytes > 52428800) { // 50 MB uncompressed limit
+                                            $zip->close();
+                                            $fail('Ukuran isi file .xlsx melebihi batas aman (50 MB uncompressed).');
+                                            return;
+                                        }
+                                    }
+                                }
+                                $zip->close();
+                            }
+                        } elseif ($ext === 'xls' && $magic !== "\xD0\xCF\x11\xE0") {
+                            $fail('Header file .xls tidak valid (bukan file Excel 97-2003 asli).');
+                        }
+                    }
+                },
+            ],
+        ]);
+
+        $file = $request->file('file');
+        $ext = strtolower((string) $file->getClientOriginalExtension());
+        $realPath = (string) $file->getRealPath();
+        $origName = basename((string) $file->getClientOriginalName());
+
+        $headerKeywords = [
+            'NOPOL', 'NO POL', 'NO. POL', 'NO POLISI', 'NO. POLISI', 'NOMOR POLISI',
+            'PLAT', 'NO PLAT', 'NO. PLAT', 'NOMOR PLAT', 'PLATE', 'LICENSE PLATE',
+            'LOT', 'LOT NAME', 'NO KENDARAAN', 'NO. KENDARAAN',
+        ];
+        $skipWords = array_merge($headerKeywords, [
+            'NO', 'TOTAL', 'SUBTOTAL', 'JUMLAH', 'GRAND TOTAL', 'SUMMARY', 'KETERANGAN',
+        ]);
+        // Indonesian plate format: 1-2 letters + 1-4 digits + 0-3 letters (e.g. B2543BRQ, H1348FW, KT1407YM, A1105RQ)
+        $plateRegex = '/^[A-Z]{1,2}\d{1,4}[A-Z]{0,3}$/';
+
+        $nopols = [];
+        $seen = [];
+        $detectedSheet = null;
+        $detectedCol = null;
+
+        try {
+            if (in_array($ext, ['csv', 'txt'], true)) {
+                $detectedSheet = strtoupper($ext);
+                $detectedCol = 'Auto';
+                $lines = @file($realPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+                $firstRowCells = !empty($lines) ? str_getcsv((string) $lines[0]) : [];
+                $colIdx = null;
+                foreach ($firstRowCells as $idx => $cellVal) {
+                    $cleanH = strtoupper(trim(preg_replace('/\s+/', ' ', (string) $cellVal) ?? ''));
+                    if (in_array($cleanH, $headerKeywords, true)) {
+                        $colIdx = $idx;
+                        $detectedCol = 'Col ' . ($idx + 1) . ' (' . $cleanH . ')';
+                        break;
+                    }
+                }
+                foreach ($lines as $rIdx => $line) {
+                    if ($colIdx !== null && $rIdx === 0) {
+                        continue;
+                    }
+                    $cells = str_getcsv((string) $line);
+                    $candidates = $colIdx !== null ? [($cells[$colIdx] ?? '')] : $cells;
+                    foreach ($candidates as $rawCell) {
+                        foreach (preg_split('/[,;|\t]+/', (string) $rawCell) ?: [] as $part) {
+                            $rawUpper = strtoupper(trim($part));
+                            $alnum = preg_replace('/[^A-Z0-9]/', '', $rawUpper) ?? '';
+                            if ($alnum === '' || in_array($rawUpper, $skipWords, true) || in_array($alnum, $skipWords, true)) {
+                                continue;
+                            }
+                            if (preg_match($plateRegex, $alnum) && !isset($seen[$alnum])) {
+                                $seen[$alnum] = true;
+                                $nopols[] = $alnum;
+                                if (count($nopols) >= 2000) {
+                                    break 3;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                $reader = $ext === 'xls' ? new Xls() : new Xlsx();
+                $reader->setReadDataOnly(true);
+                $spreadsheet = $reader->load($realPath);
+
+                foreach ($spreadsheet->getWorksheetIterator() as $sheet) {
+                    $maxRow = min($sheet->getHighestDataRow(), 10000);
+                    $maxColIdx = min(Coordinate::columnIndexFromString($sheet->getHighestDataColumn()), 50);
+                    if ($maxRow < 1 || $maxColIdx < 1) {
+                        continue;
+                    }
+
+                    // 1. Try finding an explicit NOPOL header column in rows 1..10
+                    $headerCol = null;
+                    $headerRow = 0;
+                    $headerTitle = null;
+                    for ($r = 1; $r <= min($maxRow, 10); $r++) {
+                        for ($c = 1; $c <= $maxColIdx; $c++) {
+                            $colLetter = Coordinate::stringFromColumnIndex($c);
+                            $val = strtoupper(trim(preg_replace('/\s+/', ' ', (string) $sheet->getCell($colLetter . $r)->getValue()) ?? ''));
+                            if ($val !== '' && in_array($val, $headerKeywords, true)) {
+                                $headerCol = $c;
+                                $headerRow = $r;
+                                $headerTitle = $val;
+                                break 2;
+                            }
+                        }
+                    }
+
+                    $sheetPlates = [];
+                    if ($headerCol !== null) {
+                        $colLetter = Coordinate::stringFromColumnIndex($headerCol);
+                        for ($r = $headerRow + 1; $r <= $maxRow; $r++) {
+                            $rawVal = strtoupper(trim((string) $sheet->getCell($colLetter . $r)->getValue()));
+                            $alnum = preg_replace('/[^A-Z0-9]/', '', $rawVal) ?? '';
+                            if ($alnum === '' || strlen($alnum) < 4 || strlen($alnum) > 14) {
+                                continue;
+                            }
+                            if (in_array($rawVal, $skipWords, true) || in_array($alnum, $skipWords, true) || ctype_digit($alnum)) {
+                                continue;
+                            }
+                            $sheetPlates[] = $alnum;
+                        }
+                        if (!empty($sheetPlates)) {
+                            $detectedSheet = $sheet->getTitle();
+                            $detectedCol = "Kolom {$colLetter} ({$headerTitle})";
+                        }
+                    }
+
+                    // 2. Fallback: score every column by Indonesian plate pattern matches (handles headerless files!)
+                    if (empty($sheetPlates)) {
+                        $bestCol = null;
+                        $bestMatches = [];
+                        for ($c = 1; $c <= $maxColIdx; $c++) {
+                            $colLetter = Coordinate::stringFromColumnIndex($c);
+                            $colMatches = [];
+                            for ($r = 1; $r <= $maxRow; $r++) {
+                                $rawVal = strtoupper(trim((string) $sheet->getCell($colLetter . $r)->getValue()));
+                                $alnum = preg_replace('/[^A-Z0-9]/', '', $rawVal) ?? '';
+                                if ($alnum !== '' && !in_array($rawVal, $skipWords, true) && preg_match($plateRegex, $alnum)) {
+                                    $colMatches[] = $alnum;
+                                }
+                            }
+                            if (count($colMatches) > count($bestMatches)) {
+                                $bestMatches = $colMatches;
+                                $bestCol = $colLetter;
+                            }
+                        }
+                        if (!empty($bestMatches)) {
+                            $sheetPlates = $bestMatches;
+                            $detectedSheet = $sheet->getTitle();
+                            $detectedCol = "Kolom {$bestCol} (Auto-Detect)";
+                        }
+                    }
+
+                    foreach ($sheetPlates as $pl) {
+                        if (!isset($seen[$pl])) {
+                            $seen[$pl] = true;
+                            $nopols[] = $pl;
+                            if (count($nopols) >= 2000) {
+                                break 2;
+                            }
+                        }
+                    }
+
+                    // Stop after first sheet that yields valid NOPOLs
+                    if (!empty($nopols)) {
+                        break;
+                    }
+                }
+                $spreadsheet->disconnectWorksheets();
+                unset($spreadsheet);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('parseNopolExcel failed', [
+                'user_id' => auth()->id(),
+                'filename' => $origName,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'ok' => false,
+                'error' => 'File Excel/CSV gagal dibaca. Pastikan format file benar dan tidak terproteksi password.',
+            ], 422);
+        }
+
+        if (empty($nopols)) {
+            return response()->json([
+                'ok' => false,
+                'error' => 'Tidak ditemukan NOPOL yang valid di dalam file "' . $origName . '". Pastikan ada kolom berisi daftar NOPOL (mis. B2543BRQ).',
+            ], 422);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'filename' => $origName,
+            'sheet_name' => $detectedSheet,
+            'detected_column' => $detectedCol,
+            'count' => count($nopols),
+            'nopols' => $nopols,
+        ]);
     }
 
     /**
