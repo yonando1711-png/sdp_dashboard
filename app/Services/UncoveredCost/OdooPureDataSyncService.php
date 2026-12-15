@@ -664,8 +664,7 @@ class OdooPureDataSyncService
     }
 
     /**
-     * Step 4: Sync Closed & Done Service JOs (repair.order state IN ('close', 'done'), lot_id != False),
-     * matching sdp-maintenance Operational Cost logic (includes PPN via amount_total).
+     * Step 4: Sync Closed & Done Service JOs (repair.order state IN ('close', 'done'), lot_id != False) using DPP (excl. PPN).
      *  - External JOs with posted vendor bills: sum posted in_invoice/in_refund bills -> amount_untaxed, amount_tax, amount_total, invoice_date.
      *  - Internal JOs OR external 'done' JOs without posted vendor bills: fallback to repair.order.line -> (price_subtotal > 0 ? price_subtotal : quantity * price_unit).
      */
