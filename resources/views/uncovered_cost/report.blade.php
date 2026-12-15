@@ -702,8 +702,8 @@
             <div class="text-sm font-bold text-slate-800 dark:text-slate-100">
                 <span x-show="activeMainTab === 'contracts'">Detail Kontrak Sewa Odoo (sale.order)</span>
                 <span x-show="activeMainTab === 'invoices'">Detail Paid Invoices Odoo &ge; 2026-01-01</span>
-                <span x-show="activeMainTab === 'repairs'">Detail Servis JO Odoo &ge; 2026-01-01 (repair.order close + done, incl. PPN)</span>
-                <span x-show="activeMainTab === 'repairs_rc'">Detail Servis JO Rentcar &le; 2025-12-30 (Imported, incl. PPN)</span>
+                <span x-show="activeMainTab === 'repairs'">Detail Servis JO Odoo &ge; 2026-01-01 (repair.order close + done, DPP / Excl. PPN)</span>
+                <span x-show="activeMainTab === 'repairs_rc'">Detail Servis JO Rentcar &le; 2025-12-30 (Imported, DPP / Excl. PPN)</span>
                 <span class="ml-2 text-xs font-normal text-slate-500" x-text="'(' + fmt(detailTab.total) + ' baris' + (detailTab.sum_amount !== null ? (' | Total Rp ' + fmt(detailTab.sum_amount)) : '') + ')'"></span>
             </div>
             <div class="flex items-center gap-2 text-xs">
@@ -791,8 +791,8 @@
                             <td class="capitalize" x-text="r.repair_type || '-'"></td>
                             <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;" x-text="r.vendor_name || '-'"></td>
                             <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;" :title="r.notes || ''" x-text="r.notes || '-'"></td>
-                            <td class="uc-num" x-text="fmt(r.amount_untaxed)"></td>
-                            <td class="uc-num font-bold" style="color:#d97706;" x-text="fmt(r.amount_total)"></td>
+                            <td class="uc-num font-bold" style="color:#d97706;" x-text="fmt(r.amount_untaxed)"></td>
+                            <td class="uc-num" x-text="fmt(r.amount_total)"></td>
                         </tr>
                     </template>
                 </tbody>
@@ -805,7 +805,7 @@
                 <thead>
                     <tr>
                         <th>NOPOL</th><th>CHASSIS</th><th>THN</th><th>NO. JOB</th><th>TGL JOB</th>
-                        <th>SUPPLIER</th><th>KETERANGAN</th><th class="uc-num">DPP</th><th class="uc-num">TOTAL (INCL. PPN)</th>
+                        <th>SUPPLIER</th><th>KETERANGAN</th><th class="uc-num">HARGA TOTAL (DPP)</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -818,8 +818,7 @@
                             <td x-text="r.tanggal_job ? String(r.tanggal_job).slice(0,10) : '-'"></td>
                             <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;" x-text="r.nama_supplier || r.kode_sup || '-'"></td>
                             <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;" :title="r.keterangan || ''" x-text="r.keterangan || '-'"></td>
-                            <td class="uc-num" x-text="fmt(r.harga_total)"></td>
-                            <td class="uc-num font-bold" style="color:#d97706;" x-text="fmt(Number(r.harga_total || 0) + Number(r.harga_pajak || 0))"></td>
+                            <td class="uc-num font-bold" style="color:#d97706;" x-text="fmt(r.harga_total)"></td>
                         </tr>
                     </template>
                 </tbody>

@@ -316,13 +316,13 @@ class PureOdooReportService
         }
         $invAgg = $invQuery->get()->keyBy('odoo_lot_id');
 
-        // 5. Aggregate Service JOs >= 2026-01-01 per odoo_lot_id (incl. PPN via amount_total, matching sdp-maintenance)
+        // 5. Aggregate Closed & Done Service JOs >= 2026-01-01 per odoo_lot_id (DPP / excl. PPN via amount_untaxed)
         $repQuery = DB::table('uc_pure_odoo_repairs')
             ->where('effective_date', '>=', self::ODOO_CUTOFF_DATE)
             ->selectRaw("
                 odoo_lot_id,
                 COUNT(*) AS jo_count_2026,
-                SUM(amount_total) AS service_2026,
+                SUM(amount_untaxed) AS service_2026,
                 SUM(amount_tax) AS service_tax_2026,
                 MAX(effective_date) AS last_jo_date
             ")
@@ -802,8 +802,8 @@ class PureOdooReportService
         $incomeRentcar = round((float) ($rcRow->income_rentcar ?? 0), 2);
         $totalIncome = round($incomeRentcar + $paid2026, 2);
 
-        $service2026 = round((float) $odooRepairs->sum('amount_total'), 2);
-        $serviceRentcar = round((float) $rentcarServices->sum(static fn ($s): float => (float) ($s->harga_total ?? 0) + (float) ($s->harga_pajak ?? 0)), 2);
+        $service2026 = round((float) $odooRepairs->sum('amount_untaxed'), 2);
+        $serviceRentcar = round((float) $rentcarServices->sum('harga_total'), 2);
         $serviceTotal = round($serviceRentcar + $service2026, 2);
 
         $stnkCost = round((float) ($rcRow->stnk_cost ?? 0), 2);
@@ -836,7 +836,7 @@ class PureOdooReportService
                 'vendor_or_supplier' => $r->vendor_name ?: '-',
                 'bill_or_invoice' => $r->vendor_bill_names ?: '-',
                 'km' => $r->km_pickup,
-                'amount' => round((float) $r->amount_total, 2),
+                'amount' => round((float) $r->amount_untaxed, 2),
                 'notes' => $r->notes ?: '-',
             ];
         }
@@ -849,7 +849,7 @@ class PureOdooReportService
                 'vendor_or_supplier' => $s->nama_supplier ?: ($s->kode_sup ?: '-'),
                 'bill_or_invoice' => $s->sup_invoice ?: ($s->nomor_invoice ?: '-'),
                 'km' => $s->posisi_km,
-                'amount' => round((float) ($s->harga_total ?? 0) + (float) ($s->harga_pajak ?? 0), 2),
+                'amount' => round((float) $s->harga_total, 2),
                 'notes' => $s->keterangan ?: '-',
             ];
         }
@@ -988,7 +988,7 @@ class PureOdooReportService
             if ($onlyChassis !== null) {
                 $chQ->whereIn('chassis_norm', $onlyChassis);
             }
-            $byChRows = $chQ->selectRaw('chassis_norm, COUNT(*) as jo_count, SUM(harga_total + harga_pajak) as service_rc')
+            $byChRows = $chQ->selectRaw('chassis_norm, COUNT(*) as jo_count, SUM(harga_total) as service_rc')
                 ->groupBy('chassis_norm')
                 ->get();
         }
@@ -1008,7 +1008,7 @@ class PureOdooReportService
             if ($onlyPlates !== null) {
                 $plQ->whereIn('nopol_norm', $onlyPlates);
             }
-            $byPlRows = $plQ->selectRaw('nopol_norm, COUNT(*) as jo_count, SUM(harga_total + harga_pajak) as service_rc')
+            $byPlRows = $plQ->selectRaw('nopol_norm, COUNT(*) as jo_count, SUM(harga_total) as service_rc')
                 ->groupBy('nopol_norm')
                 ->get();
         }

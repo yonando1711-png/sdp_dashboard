@@ -68,7 +68,7 @@ class UcReportController extends Controller
         $inclKey = !empty($filters['include_excluded']) ? '1' : '0';
 
         $cacheKey = sprintf(
-            'uc_report_ds_v2_%s_%s_%s_%s_%d_%d_%d',
+            'uc_report_ds_v3_%s_%s_%s_%s_%d_%d_%d',
             $cutoffKey,
             $interestMode,
             $ratesHash,
@@ -601,7 +601,7 @@ class UcReportController extends Controller
             $q = UcRentcarService::query()
                 ->select([
                     'id', 'nopol_norm', 'chassis_norm', 'tahun_unit', 'nomor_job',
-                    'tanggal_job', 'nama_supplier', 'kode_sup', 'keterangan', 'harga_total', 'harga_pajak',
+                    'tanggal_job', 'nama_supplier', 'kode_sup', 'keterangan', 'harga_total',
                 ])
                 ->where('import_id', $activeSvcId)
                 ->orderByDesc('tanggal_job')
@@ -624,7 +624,7 @@ class UcReportController extends Controller
                     }
                 });
             }
-            $sumAmount = (float) (clone $q)->sum(DB::raw('harga_total + harga_pajak'));
+            $sumAmount = (float) (clone $q)->sum('harga_total');
             $page = $q->paginate($perPage);
             return response()->json([
                 'data' => $page->items(),
@@ -635,7 +635,7 @@ class UcReportController extends Controller
             ]);
         }
 
-        // Default: repairs (Odoo >= 2026-01-01, incl. PPN via amount_total)
+        // Default: repairs (Odoo >= 2026-01-01, close + done, DPP / excl. PPN)
         $q = UcPureOdooRepair::query()
             ->select([
                 'id', 'nopol_norm', 'vehicle_year', 'jo_name', 'effective_date',
@@ -662,7 +662,7 @@ class UcReportController extends Controller
                 }
             });
         }
-        $sumAmount = (float) (clone $q)->sum('amount_total');
+        $sumAmount = (float) (clone $q)->sum('amount_untaxed');
         $page = $q->paginate($perPage);
 
         return response()->json([
@@ -716,7 +716,7 @@ class UcReportController extends Controller
         $masterId = (int) (UcRentcarImport::where('status', 'active')->max('id') ?? 0);
         $svcId = (int) (UcRentcarServiceImport::where('status', 'active')->max('id') ?? 0);
         $cacheKey = sprintf(
-            'uc_bench261_v5_%s_%s_%s_%s_%d_%d_%d_%d_%d',
+            'uc_bench261_v6_%s_%s_%s_%s_%d_%d_%d_%d_%d',
             $cutoff,
             $interestMode,
             $ratesHash,
