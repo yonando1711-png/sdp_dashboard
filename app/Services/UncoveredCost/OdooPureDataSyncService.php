@@ -709,20 +709,31 @@ class OdooPureDataSyncService
             }
         }
 
-        // Collect order_line_ids for ALL repairs that have zero posted vendor bills
-        // (both internal repairs and 'done' external JOs whose bill is still draft/missing).
+        // Collect order_line_ids for repairs that have neither a posted vendor bill
+        // nor a populated draft vendor bill (internal repairs and unbilled 'done' external JOs).
         $allFallbackLineIds = [];
         foreach ($repairs as $rep) {
             $bIds = is_array($rep['vendor_bill_ids'] ?? null) ? $rep['vendor_bill_ids'] : [];
-            $hasPostedBill = false;
+            $hasActiveBill = false;
             foreach ($bIds as $bid) {
                 $b = $billsById[(int) $bid] ?? null;
-                if ($b !== null && ($b['state'] ?? '') === 'posted' && in_array((string) ($b['move_type'] ?? ''), ['in_invoice', 'in_refund'], true)) {
-                    $hasPostedBill = true;
+                if ($b === null || !in_array((string) ($b['move_type'] ?? ''), ['in_invoice', 'in_refund'], true)) {
+                    continue;
+                }
+                $bState = (string) ($b['state'] ?? '');
+                if ($bState === 'posted') {
+                    $hasActiveBill = true;
+                    break;
+                }
+                if (
+                    $bState === 'draft'
+                    && (abs((float) ($b['amount_untaxed'] ?? 0)) > 0.0 || abs((float) ($b['amount_total'] ?? 0)) > 0.0)
+                ) {
+                    $hasActiveBill = true;
                     break;
                 }
             }
-            if (!$hasPostedBill) {
+            if (!$hasActiveBill) {
                 $lIds = is_array($rep['order_line_ids'] ?? null) ? $rep['order_line_ids'] : [];
                 foreach ($lIds as $lid) {
                     $allFallbackLineIds[(int) $lid] = true;
@@ -765,28 +776,43 @@ class OdooPureDataSyncService
             $amtUntaxed = 0.0;
             $amtTax = 0.0;
             $amtTotal = 0.0;
-            $postedBillCount = 0;
+            $usedBillCount = 0;
 
             if (!empty($bIds)) {
+                // Priority: posted vendor bills first; if none exist, fall back to populated draft
+                // vendor bills (matches Maintenance DPP excl. PPN) before repair.order.line.
+                $postedBills = [];
+                $draftBills = [];
                 foreach ($bIds as $bid) {
                     $b = $billsById[(int) $bid] ?? null;
                     if ($b === null) {
-                        continue;
-                    }
-                    if (($b['state'] ?? '') !== 'posted') {
                         continue;
                     }
                     $mType = (string) ($b['move_type'] ?? '');
                     if (!in_array($mType, ['in_invoice', 'in_refund'], true)) {
                         continue;
                     }
+                    $bState = (string) ($b['state'] ?? '');
+                    if ($bState === 'posted') {
+                        $postedBills[] = $b;
+                    } elseif (
+                        $bState === 'draft'
+                        && (abs((float) ($b['amount_untaxed'] ?? 0)) > 0.0 || abs((float) ($b['amount_total'] ?? 0)) > 0.0)
+                    ) {
+                        $draftBills[] = $b;
+                    }
+                }
+
+                $selectedBills = !empty($postedBills) ? $postedBills : $draftBills;
+                foreach ($selectedBills as $b) {
+                    $mType = (string) ($b['move_type'] ?? '');
                     $sign = $mType === 'in_refund' ? -1.0 : 1.0;
-                    $postedBillCount++;
+                    $usedBillCount++;
                     $amtUntaxed += $sign * (float) ($b['amount_untaxed'] ?? 0);
                     $amtTax += $sign * (float) ($b['amount_tax'] ?? 0);
                     $amtTotal += $sign * (float) ($b['amount_total'] ?? 0);
                     $bName = $this->cleanStr($b['name'] ?? null);
-                    if ($bName !== null) {
+                    if ($bName !== null && $bName !== '/') {
                         $billNames[] = $bName;
                     }
                     $bDate = $this->cleanDate($b['invoice_date'] ?? null) ?? $this->cleanDate($b['date'] ?? null);
@@ -800,8 +826,8 @@ class OdooPureDataSyncService
             }
 
             $isExternal = !empty($bIds) || empty($rep['is_internal_repair']);
-            if ($postedBillCount === 0) {
-                // Fallback to repair.order.line for internal repairs (or JOs without posted vendor bill)
+            if ($usedBillCount === 0) {
+                // Fallback to repair.order.line for internal repairs (or JOs without posted/draft vendor bill)
                 $lIds = is_array($rep['order_line_ids'] ?? null) ? $rep['order_line_ids'] : [];
                 foreach ($lIds as $rlId) {
                     $rl = $linesById[(int) $rlId] ?? null;
@@ -817,7 +843,7 @@ class OdooPureDataSyncService
                 $amtTotal = $amtUntaxed;
             }
 
-            $repairType = (!empty($rep['is_internal_repair']) && $postedBillCount === 0) ? 'internal' : ($isExternal ? 'external' : 'internal');
+            $repairType = (!empty($rep['is_internal_repair']) && $usedBillCount === 0) ? 'internal' : ($isExternal ? 'external' : 'internal');
             if ($repairType === 'external') {
                 $extCount++;
             } else {
@@ -842,7 +868,7 @@ class OdooPureDataSyncService
                 'effective_date' => $effectiveDate,
                 'vendor_name' => Str::limit((string) ($vendorName ?? ''), 255, '') ?: null,
                 'vendor_bill_names' => !empty($billNames) ? Str::limit(implode(', ', $billNames), 255, '') : null,
-                'bill_count' => $postedBillCount,
+                'bill_count' => $usedBillCount,
                 'amount_untaxed' => number_format(round($amtUntaxed, 2), 2, '.', ''),
                 'amount_tax' => number_format(round($amtTax, 2), 2, '.', ''),
                 'amount_total' => number_format(round($amtTotal, 2), 2, '.', ''),
