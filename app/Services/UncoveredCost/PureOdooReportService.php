@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\DB;
 class PureOdooReportService
 {
     public const ODOO_CUTOFF_DATE = '2026-01-01';
+    public const ODOO_REPAIR_TRANSITION_DATE = '2025-11-30';
 
     public const INTEREST_MANUAL = 'manual';
     public const INTEREST_NONE = 'none';
@@ -317,6 +318,7 @@ class PureOdooReportService
         $invAgg = $invQuery->get()->keyBy('odoo_lot_id');
 
         // 5. Aggregate Closed & Done Service JOs >= 2026-01-01 per odoo_lot_id (DPP / excl. PPN via amount_untaxed)
+        //    PLUS transition-month (2025-11-30 .. 2025-12-31) Odoo-only JOs that have NO matching Rentcar service row.
         $repQuery = DB::table('uc_pure_odoo_repairs')
             ->where('effective_date', '>=', self::ODOO_CUTOFF_DATE)
             ->selectRaw("
@@ -334,6 +336,7 @@ class PureOdooReportService
             $repQuery->whereIn('odoo_lot_id', !empty($subsetLotIds) ? $subsetLotIds : [-1]);
         }
         $repAgg = $repQuery->get()->keyBy('odoo_lot_id');
+        $this->mergeTransitionOdooOnlyRepairs($repAgg, $odooUnits, $activeServiceBatch, $cutoffDate, $subsetLotIds);
 
         // 6. Latest Contract per odoo_lot_id
         $contractsQ = UcPureOdooContract::query()
@@ -746,6 +749,23 @@ class PureOdooReportService
         $invoices = collect();
         $odooRepairs = collect();
 
+        $rentcarServices = collect();
+        if ($activeServiceBatch && ($chNorm || $plateNorm)) {
+            $rentcarServices = DB::table('uc_rentcar_services')
+                ->where('import_id', $activeServiceBatch->id)
+                ->where(function ($q) use ($chNorm, $plateNorm) {
+                    if ($chNorm) {
+                        $q->where('chassis_norm', $chNorm);
+                    }
+                    if ($plateNorm) {
+                        $chNorm ? $q->orWhere('nopol_norm', $plateNorm) : $q->where('nopol_norm', $plateNorm);
+                    }
+                })
+                ->orderByDesc('tanggal_job')
+                ->orderByDesc('id')
+                ->get();
+        }
+
         if ($unit !== null) {
             $lid = (int) $unit->odoo_lot_id;
             $contracts = UcPureOdooContract::where('odoo_lot_id', $lid)
@@ -771,30 +791,14 @@ class PureOdooReportService
             $invoices = $invQ->get();
 
             $repQ = UcPureOdooRepair::where('odoo_lot_id', $lid)
-                ->where('effective_date', '>=', self::ODOO_CUTOFF_DATE)
+                ->where('effective_date', '>=', self::ODOO_REPAIR_TRANSITION_DATE)
                 ->orderByDesc('effective_date')
                 ->orderByDesc('id');
             if ($cutoffDate) {
                 $repQ->where('effective_date', '<=', $cutoffDate);
             }
-            $odooRepairs = $repQ->get();
-        }
-
-        $rentcarServices = collect();
-        if ($activeServiceBatch && ($chNorm || $plateNorm)) {
-            $rentcarServices = DB::table('uc_rentcar_services')
-                ->where('import_id', $activeServiceBatch->id)
-                ->where(function ($q) use ($chNorm, $plateNorm) {
-                    if ($chNorm) {
-                        $q->where('chassis_norm', $chNorm);
-                    }
-                    if ($plateNorm) {
-                        $chNorm ? $q->orWhere('nopol_norm', $plateNorm) : $q->where('nopol_norm', $plateNorm);
-                    }
-                })
-                ->orderByDesc('tanggal_job')
-                ->orderByDesc('id')
-                ->get();
+            $rawOdooRepairs = $repQ->get();
+            $odooRepairs = $this->filterTransitionRepairsAgainstRentcar($rawOdooRepairs, $rentcarServices);
         }
 
         $paid2026 = round((float) $invoices->sum('price_subtotal'), 2);
@@ -1252,6 +1256,171 @@ class PureOdooReportService
         $byYear[$yr]['total_cost'] += $row['total_cost'];
         $byYear[$yr]['net_income'] += $row['net_income'];
         $byYear[$yr]['uncovered_cost'] += $row['uncovered_cost'];
+    }
+
+    /**
+     * Include late-2025 transition Odoo-only repairs (2025-11-30 .. 2025-12-31) that do NOT have
+     * a matching legacy Rentcar row in uc_rentcar_services (e.g. JO-BDG/2025/00363).
+     * Guarantees zero double-counting while recovering branches that stopped using Rentcar in Dec 2025.
+     *
+     * @param  \Illuminate\Support\Collection<int, object>  $repAgg
+     * @param  \Illuminate\Support\Collection<int, UcPureOdooUnit>  $odooUnits
+     * @param  array<int, int>|null  $subsetLotIds
+     */
+    private function mergeTransitionOdooOnlyRepairs(
+        \Illuminate\Support\Collection $repAgg,
+        \Illuminate\Support\Collection $odooUnits,
+        ?UcRentcarServiceImport $activeServiceBatch,
+        ?string $cutoffDate,
+        ?array $subsetLotIds
+    ): void {
+        if ($cutoffDate !== null && $cutoffDate < self::ODOO_REPAIR_TRANSITION_DATE) {
+            return;
+        }
+
+        $transQ = DB::table('uc_pure_odoo_repairs')
+            ->where('effective_date', '>=', self::ODOO_REPAIR_TRANSITION_DATE)
+            ->where('effective_date', '<', self::ODOO_CUTOFF_DATE)
+            ->select(['odoo_lot_id', 'jo_date', 'effective_date', 'amount_untaxed', 'amount_tax']);
+        if ($cutoffDate !== null) {
+            $transQ->where('effective_date', '<=', $cutoffDate);
+        }
+        if ($subsetLotIds !== null) {
+            $transQ->whereIn('odoo_lot_id', !empty($subsetLotIds) ? $subsetLotIds : [-1]);
+        }
+        $transRows = $transQ->get();
+        if ($transRows->isEmpty()) {
+            return;
+        }
+
+        // Map odoo_lot_id -> normalized chassis & nopol
+        $unitKeysByLot = [];
+        foreach ($odooUnits as $u) {
+            $unitKeysByLot[(int) $u->odoo_lot_id] = [
+                'ch' => $this->normalizeAlnum($u->chassis_norm ?: $u->chassis),
+                'pl' => $this->normalizeAlnum($u->nopol_norm ?: $u->lot_name),
+            ];
+        }
+
+        // Load late-2025 Rentcar service rows (>= 2025-10-01) for overlap matching
+        $rcByCh = [];
+        $rcByPl = [];
+        if ($activeServiceBatch !== null) {
+            $rcRows = DB::table('uc_rentcar_services')
+                ->where('import_id', $activeServiceBatch->id)
+                ->where('tanggal_job', '>=', '2025-10-01')
+                ->select(['id', 'chassis_norm', 'nopol_norm', 'tanggal_job', 'harga_total'])
+                ->get();
+            foreach ($rcRows as $r) {
+                $item = [
+                    'id' => (int) $r->id,
+                    'ts' => strtotime(substr((string) $r->tanggal_job, 0, 10)) ?: 0,
+                    'amt' => (float) $r->harga_total,
+                ];
+                if (!empty($r->chassis_norm)) {
+                    $rcByCh[(string) $r->chassis_norm][] = $item;
+                }
+                if (!empty($r->nopol_norm)) {
+                    $rcByPl[(string) $r->nopol_norm][] = $item;
+                }
+            }
+        }
+
+        $usedRcIds = [];
+        foreach ($transRows as $tr) {
+            $lid = (int) $tr->odoo_lot_id;
+            $keys = $unitKeysByLot[$lid] ?? null;
+            $candidates = [];
+            if ($keys) {
+                if ($keys['ch'] && isset($rcByCh[$keys['ch']])) {
+                    $candidates = $rcByCh[$keys['ch']];
+                } elseif ($keys['pl'] && isset($rcByPl[$keys['pl']])) {
+                    $candidates = $rcByPl[$keys['pl']];
+                }
+            }
+
+            $oAmt = (float) $tr->amount_untaxed;
+            $oTs = strtotime(substr((string) ($tr->jo_date ?: $tr->effective_date), 0, 10)) ?: 0;
+            $matched = false;
+            foreach ($candidates as $cand) {
+                if (isset($usedRcIds[$cand['id']])) {
+                    continue;
+                }
+                $dayDiff = ($oTs > 0 && $cand['ts'] > 0) ? abs($oTs - $cand['ts']) / 86400 : 999;
+                if (abs($oAmt - $cand['amt']) <= 50.0 && $dayDiff <= 21.0) {
+                    $usedRcIds[$cand['id']] = true;
+                    $matched = true;
+                    break;
+                }
+            }
+            if ($matched) {
+                continue;
+            }
+
+            $existing = $repAgg->get($lid);
+            if ($existing) {
+                $existing->jo_count_2026 = (int) $existing->jo_count_2026 + 1;
+                $existing->service_2026 = (float) $existing->service_2026 + $oAmt;
+                $existing->service_tax_2026 = (float) $existing->service_tax_2026 + (float) $tr->amount_tax;
+                if ((string) $tr->effective_date > (string) $existing->last_jo_date) {
+                    $existing->last_jo_date = $tr->effective_date;
+                }
+            } else {
+                $repAgg->put($lid, (object) [
+                    'odoo_lot_id' => $lid,
+                    'jo_count_2026' => 1,
+                    'service_2026' => $oAmt,
+                    'service_tax_2026' => (float) $tr->amount_tax,
+                    'last_jo_date' => $tr->effective_date,
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Filter single-unit Odoo repairs (>= 2025-11-30) so transition-month (2025-11-30..2025-12-31)
+     * rows already present in $rentcarServices are skipped, matching mergeTransitionOdooOnlyRepairs().
+     *
+     * @param  \Illuminate\Support\Collection<int, mixed>  $rawOdooRepairs
+     * @param  \Illuminate\Support\Collection<int, object>  $rentcarServices
+     * @return \Illuminate\Support\Collection<int, mixed>
+     */
+    private function filterTransitionRepairsAgainstRentcar(
+        \Illuminate\Support\Collection $rawOdooRepairs,
+        \Illuminate\Support\Collection $rentcarServices
+    ): \Illuminate\Support\Collection {
+        $lateRc = [];
+        foreach ($rentcarServices as $rc) {
+            $dt = substr((string) ($rc->tanggal_job ?? ''), 0, 10);
+            if ($dt >= '2025-10-01') {
+                $lateRc[] = [
+                    'id' => (int) ($rc->id ?? 0),
+                    'ts' => strtotime($dt) ?: 0,
+                    'amt' => (float) ($rc->harga_total ?? 0),
+                ];
+            }
+        }
+
+        $usedRcIds = [];
+        return $rawOdooRepairs->filter(function ($rep) use ($lateRc, &$usedRcIds): bool {
+            $eff = substr((string) ($rep->effective_date ?? ''), 0, 10);
+            if ($eff >= self::ODOO_CUTOFF_DATE) {
+                return true;
+            }
+            $oAmt = (float) ($rep->amount_untaxed ?? 0);
+            $oTs = strtotime(substr((string) ($rep->jo_date ?: $eff), 0, 10)) ?: 0;
+            foreach ($lateRc as $cand) {
+                if (isset($usedRcIds[$cand['id']])) {
+                    continue;
+                }
+                $dayDiff = ($oTs > 0 && $cand['ts'] > 0) ? abs($oTs - $cand['ts']) / 86400 : 999;
+                if (abs($oAmt - $cand['amt']) <= 50.0 && $dayDiff <= 21.0) {
+                    $usedRcIds[$cand['id']] = true;
+                    return false;
+                }
+            }
+            return true;
+        })->values();
     }
 
     private function normalizeAlnum(?string $raw): ?string

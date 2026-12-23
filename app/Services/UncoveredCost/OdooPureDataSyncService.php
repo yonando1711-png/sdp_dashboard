@@ -679,7 +679,7 @@ class OdooPureDataSyncService
             [
                 'id', 'name', 'state', 'lot_id', 'is_internal_repair', 'service_type',
                 'schedule_date', 'create_date', 'vendor_id', 'vendor_bill_ids',
-                'order_line_ids', 'km_pickup', 'internal_notes',
+                'order_line_ids', 'km_pickup', 'internal_notes', 'compute_job_card_repair_notes',
             ],
             'id asc',
             fn (int $fetched, int $total) => $this->updateProgress(
@@ -713,6 +713,9 @@ class OdooPureDataSyncService
         // nor a populated draft vendor bill (internal repairs and unbilled 'done' external JOs).
         $allFallbackLineIds = [];
         foreach ($repairs as $rep) {
+            if ($this->isRepairSoftCancelled($rep)) {
+                continue;
+            }
             $bIds = is_array($rep['vendor_bill_ids'] ?? null) ? $rep['vendor_bill_ids'] : [];
             $hasActiveBill = false;
             foreach ($bIds as $bid) {
@@ -726,7 +729,7 @@ class OdooPureDataSyncService
                     break;
                 }
                 if (
-                    $bState === 'draft'
+                    in_array($bState, ['draft', 'cancel'], true)
                     && (abs((float) ($b['amount_untaxed'] ?? 0)) > 0.0 || abs((float) ($b['amount_total'] ?? 0)) > 0.0)
                 ) {
                     $hasActiveBill = true;
@@ -759,6 +762,11 @@ class OdooPureDataSyncService
         $intCount = 0;
 
         foreach ($repairs as $rep) {
+            // Align with SDP Maintenance cancel rule: exclude vendor O-10404 ([OTHERS] OTHERS)
+            // and JOs whose repair notes contain cancellation keywords (batal, cancel, void, etc.).
+            if ($this->isRepairSoftCancelled($rep)) {
+                continue;
+            }
             $lotId = $this->m2oId($rep['lot_id'] ?? null);
             if ($lotId === null) {
                 continue;
@@ -779,10 +787,12 @@ class OdooPureDataSyncService
             $usedBillCount = 0;
 
             if (!empty($bIds)) {
-                // Priority: posted vendor bills first; if none exist, fall back to populated draft
-                // vendor bills (matches Maintenance DPP excl. PPN) before repair.order.line.
+                // Priority: posted vendor bills first; then populated draft bills; then populated
+                // linked bill (matches Maintenance $vendorBillsByRo DPP excl. PPN when RO is still closed)
+                // before falling back to repair.order.line.
                 $postedBills = [];
                 $draftBills = [];
+                $cancelBills = [];
                 foreach ($bIds as $bid) {
                     $b = $billsById[(int) $bid] ?? null;
                     if ($b === null) {
@@ -793,17 +803,17 @@ class OdooPureDataSyncService
                         continue;
                     }
                     $bState = (string) ($b['state'] ?? '');
+                    $hasPopulatedAmt = abs((float) ($b['amount_untaxed'] ?? 0)) > 0.0 || abs((float) ($b['amount_total'] ?? 0)) > 0.0;
                     if ($bState === 'posted') {
                         $postedBills[] = $b;
-                    } elseif (
-                        $bState === 'draft'
-                        && (abs((float) ($b['amount_untaxed'] ?? 0)) > 0.0 || abs((float) ($b['amount_total'] ?? 0)) > 0.0)
-                    ) {
+                    } elseif ($bState === 'draft' && $hasPopulatedAmt) {
                         $draftBills[] = $b;
+                    } elseif ($bState === 'cancel' && $hasPopulatedAmt) {
+                        $cancelBills[] = $b;
                     }
                 }
 
-                $selectedBills = !empty($postedBills) ? $postedBills : $draftBills;
+                $selectedBills = !empty($postedBills) ? $postedBills : (!empty($draftBills) ? $draftBills : $cancelBills);
                 foreach ($selectedBills as $b) {
                     $mType = (string) ($b['move_type'] ?? '');
                     $sign = $mType === 'in_refund' ? -1.0 : 1.0;
@@ -827,7 +837,7 @@ class OdooPureDataSyncService
 
             $isExternal = !empty($bIds) || empty($rep['is_internal_repair']);
             if ($usedBillCount === 0) {
-                // Fallback to repair.order.line for internal repairs (or JOs without posted/draft vendor bill)
+                // Fallback to repair.order.line for internal repairs (or JOs without any vendor bill)
                 $lIds = is_array($rep['order_line_ids'] ?? null) ? $rep['order_line_ids'] : [];
                 foreach ($lIds as $rlId) {
                     $rl = $linesById[(int) $rlId] ?? null;
@@ -902,6 +912,25 @@ class OdooPureDataSyncService
             ],
             'warnings' => [],
         ];
+    }
+
+    /**
+     * Match SDP Maintenance's soft-cancel rule:
+     * 1. Vendor is [OTHERS] OTHERS (partner id 10404 / O-10404), OR
+     * 2. compute_job_card_repair_notes contains cancellation keywords.
+     */
+    private function isRepairSoftCancelled(array $rep): bool
+    {
+        if ($this->m2oId($rep['vendor_id'] ?? null) === 10404) {
+            return true;
+        }
+
+        $repairNotes = $this->stripHtml($rep['compute_job_card_repair_notes'] ?? null) ?? '';
+        if ($repairNotes !== '' && preg_match('/\b(batal|cancel|dibatalkan|cancelled|void|pembatalan)\b/i', $repairNotes) === 1) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
