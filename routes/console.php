@@ -12,7 +12,8 @@ Artisan::command('inspire', function () {
 // Odoo Auto-Sync Schedule
 // Wrapped in try-catch to prevent errors during Docker build (when DB doesn't exist)
 try {
-    $scheduleEnabled = Setting::getValue('odoo_schedule_enabled', 'false') === 'true';
+    $syncFrozen = \App\Support\CutoverControl::isSyncFrozen();
+    $scheduleEnabled = !$syncFrozen && Setting::getValue('odoo_schedule_enabled', 'false') === 'true';
     $scheduleInterval = Setting::getValue('odoo_schedule_interval', 'daily');
 
     if ($scheduleEnabled) {
@@ -32,8 +33,8 @@ try {
         Schedule::command('uc:sync')->cron('30 * * * *')->withoutOverlapping()->runInBackground();
     }
 
-    // Auto Surat Kuasa Generation Schedule (separate from odoo:sync)
-    $skAutoEnabled  = Setting::getValue('surat_kuasa_auto_enabled', 'false') === 'true';
+    // Auto Surat Kuasa Generation Schedule (separate from odoo:sync; also frozen by Cutover Sync Freeze)
+    $skAutoEnabled  = !$syncFrozen && Setting::getValue('surat_kuasa_auto_enabled', 'false') === 'true';
     $skAutoInterval = Setting::getValue('surat_kuasa_auto_interval', 'hourly');
 
     if ($skAutoEnabled) {

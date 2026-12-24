@@ -24,6 +24,11 @@ class SyncUncoveredCostScheduled extends Command
 
         $this->info('[' . now()->toDateTimeString() . '] Starting Uncovered Cost Odoo sync...');
 
+        if (\App\Support\CutoverControl::isSyncFrozen()) {
+            $this->warn('Cutover Sync Freeze is ACTIVE. Skipping uc:sync cleanly.');
+            return 0;
+        }
+
         if (!$this->option('force')) {
             $enabled = Setting::getValue('odoo_schedule_enabled', 'false');
             if ($enabled !== 'true') {

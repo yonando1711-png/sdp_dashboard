@@ -189,6 +189,12 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/settings/backups/download/{filename}', [BackupController::class, 'download'])->name('backups.download');
         Route::delete('/settings/backups/delete/{filename}', [BackupController::class, 'delete'])->name('backups.delete');
         Route::post('/settings/backups/prune', [BackupController::class, 'prune'])->name('backups.prune');
+
+        // Migration / Cutover Control Panel (3-Toggle Freeze & Redirect)
+        Route::get('/settings/cutover', [\App\Http\Controllers\CutoverController::class, 'index'])->name('cutover.index');
+        Route::post('/settings/cutover/toggle', [\App\Http\Controllers\CutoverController::class, 'toggle'])->name('cutover.toggle');
+        Route::post('/settings/cutover/settings', [\App\Http\Controllers\CutoverController::class, 'updateSettings'])->name('cutover.settings');
+        Route::get('/settings/cutover/status', [\App\Http\Controllers\CutoverController::class, 'status'])->name('cutover.status');
     });
 });
 

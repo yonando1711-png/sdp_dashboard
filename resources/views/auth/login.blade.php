@@ -40,6 +40,12 @@
 
         <!-- Login Card -->
         <div class="bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-3xl p-8 shadow-2xl shadow-black/50">
+            @if(\App\Support\CutoverControl::isMaintenanceMode() || \App\Support\CutoverControl::isRedirectEnabled())
+                <div class="mb-6 p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs text-center font-semibold">
+                    {{ \App\Support\CutoverControl::isRedirectEnabled() ? 'Auto-Redirect Aktif' : 'Maintenance Mode Aktif' }} &mdash; Mode Login Khusus IT Administrator
+                </div>
+            @endif
+
             <h2 class="text-lg font-bold text-slate-200 mb-6 flex items-center gap-2">
                 <svg class="w-5 h-5 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1"></path>
@@ -55,6 +61,9 @@
 
             <form action="{{ route('login.post') }}" method="POST" class="space-y-5">
                 @csrf
+                @if(\App\Support\CutoverControl::isMaintenanceMode() || \App\Support\CutoverControl::isRedirectEnabled())
+                    <input type="hidden" name="admin_bypass" value="1">
+                @endif
 
                 <div>
                     <label for="email" class="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">Email Address</label>

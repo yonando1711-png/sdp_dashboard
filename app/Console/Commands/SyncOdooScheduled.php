@@ -20,7 +20,12 @@ class SyncOdooScheduled extends Command
         \Illuminate\Support\Facades\DB::disableQueryLog();
 
         $this->info('Starting Odoo sync...');
-        
+
+        if (\App\Support\CutoverControl::isSyncFrozen()) {
+            $this->warn('Cutover Sync Freeze is ACTIVE. Skipping odoo:sync cleanly.');
+            return 0;
+        }
+
         // Check if sync is enabled (unless --force)
         if (!$this->option('force')) {
             $enabled = Setting::getValue('odoo_schedule_enabled', 'false');
@@ -30,6 +35,7 @@ class SyncOdooScheduled extends Command
             }
         }
 
+        \App\Support\CutoverControl::markSyncRunning('odoo:sync', 15);
         try {
             $odooService = app(OdooService::class);
             $generator = app(SummaryGenerator::class);
@@ -71,6 +77,8 @@ class SyncOdooScheduled extends Command
             $this->error('Sync failed: ' . $e->getMessage());
             Log::error('Odoo scheduled sync exception', ['exception' => $e->getMessage()]);
             return 1;
+        } finally {
+            \App\Support\CutoverControl::clearSyncRunning();
         }
     }
 }
