@@ -25,6 +25,11 @@ class AutoGenerateSuratKuasa extends Command
         $this->info('=== Auto Surat Kuasa Generator ===');
         $this->info('Started at: ' . now()->format('Y-m-d H:i:s'));
 
+        if (\App\Support\CutoverControl::isSyncFrozen() && !$this->option('dry-run')) {
+            $this->warn('Cutover Sync Freeze is ACTIVE. Skipping sk:auto-generate cleanly.');
+            return 0;
+        }
+
         // 1. Check if auto-mode is enabled
         $autoEnabled = Setting::get('surat_kuasa_auto_enabled', 'false') === 'true';
         if (!$autoEnabled && !$this->option('dry-run')) {

@@ -49,6 +49,16 @@ class LoginController extends Controller
         }
 
         if (Auth::attempt($credentials, $request->boolean('remember'))) {
+            $loggedUser = Auth::user();
+            if ((\App\Support\CutoverControl::isMaintenanceMode() || \App\Support\CutoverControl::isRedirectEnabled()) && (!$loggedUser || !$loggedUser->isItAdmin())) {
+                Auth::logout();
+                $request->session()->invalidate();
+                $request->session()->regenerateToken();
+                return back()->withErrors([
+                    'email' => \App\Support\CutoverControl::maintenanceMessage(),
+                ])->onlyInput('email');
+            }
+
             RateLimiter::clear($throttleKey);
             $request->session()->regenerate();
             return redirect()->intended(route('dashboard'));

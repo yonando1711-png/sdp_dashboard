@@ -14,6 +14,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // Trust all proxies (Traefik)
         $middleware->trustProxies(at: '*');
         $middleware->append(\App\Http\Middleware\SecurityHeaders::class);
+        $middleware->web(append: [
+            \App\Http\Middleware\EnforceCutoverControls::class,
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //
