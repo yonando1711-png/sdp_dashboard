@@ -791,7 +791,11 @@ class PureOdooReportService
             $invoices = $invQ->get();
 
             $repQ = UcPureOdooRepair::where('odoo_lot_id', $lid)
-                ->where('effective_date', '>=', self::ODOO_REPAIR_TRANSITION_DATE)
+                ->where(function ($q) {
+                    $q->where('effective_date', '>=', self::ODOO_REPAIR_TRANSITION_DATE)
+                        ->orWhere('vendor_bill_names', 'like', '%BILLS/2025/12/%')
+                        ->orWhere('vendor_bill_names', 'like', '%BILLS/2026/%');
+                })
                 ->orderByDesc('effective_date')
                 ->orderByDesc('id');
             if ($cutoffDate) {
@@ -1279,8 +1283,12 @@ class PureOdooReportService
         }
 
         $transQ = DB::table('uc_pure_odoo_repairs')
-            ->where('effective_date', '>=', self::ODOO_REPAIR_TRANSITION_DATE)
             ->where('effective_date', '<', self::ODOO_CUTOFF_DATE)
+            ->where(function ($q) {
+                $q->where('effective_date', '>=', self::ODOO_REPAIR_TRANSITION_DATE)
+                    ->orWhere('vendor_bill_names', 'like', '%BILLS/2025/12/%')
+                    ->orWhere('vendor_bill_names', 'like', '%BILLS/2026/%');
+            })
             ->select(['odoo_lot_id', 'jo_date', 'effective_date', 'amount_untaxed', 'amount_tax']);
         if ($cutoffDate !== null) {
             $transQ->where('effective_date', '<=', $cutoffDate);
@@ -1302,13 +1310,13 @@ class PureOdooReportService
             ];
         }
 
-        // Load late-2025 Rentcar service rows (>= 2025-10-01) for overlap matching
+        // Load 2025 Rentcar service rows (>= 2025-01-01) for overlap matching (covers backdated Dec-2025 bills too)
         $rcByCh = [];
         $rcByPl = [];
         if ($activeServiceBatch !== null) {
             $rcRows = DB::table('uc_rentcar_services')
                 ->where('import_id', $activeServiceBatch->id)
-                ->where('tanggal_job', '>=', '2025-10-01')
+                ->where('tanggal_job', '>=', '2025-01-01')
                 ->select(['id', 'chassis_norm', 'nopol_norm', 'tanggal_job', 'harga_total'])
                 ->get();
             foreach ($rcRows as $r) {
@@ -1340,13 +1348,16 @@ class PureOdooReportService
             }
 
             $oAmt = (float) $tr->amount_untaxed;
-            $oTs = strtotime(substr((string) ($tr->jo_date ?: $tr->effective_date), 0, 10)) ?: 0;
+            $oJoTs = strtotime(substr((string) ($tr->jo_date ?: $tr->effective_date), 0, 10)) ?: 0;
+            $oEffTs = strtotime(substr((string) ($tr->effective_date ?: $tr->jo_date), 0, 10)) ?: 0;
             $matched = false;
             foreach ($candidates as $cand) {
                 if (isset($usedRcIds[$cand['id']])) {
                     continue;
                 }
-                $dayDiff = ($oTs > 0 && $cand['ts'] > 0) ? abs($oTs - $cand['ts']) / 86400 : 999;
+                $dJo = ($oJoTs > 0 && $cand['ts'] > 0) ? abs($oJoTs - $cand['ts']) / 86400 : 999;
+                $dEff = ($oEffTs > 0 && $cand['ts'] > 0) ? abs($oEffTs - $cand['ts']) / 86400 : 999;
+                $dayDiff = min($dJo, $dEff);
                 if (abs($oAmt - $cand['amt']) <= 50.0 && $dayDiff <= 21.0) {
                     $usedRcIds[$cand['id']] = true;
                     $matched = true;
@@ -1392,7 +1403,7 @@ class PureOdooReportService
         $lateRc = [];
         foreach ($rentcarServices as $rc) {
             $dt = substr((string) ($rc->tanggal_job ?? ''), 0, 10);
-            if ($dt >= '2025-10-01') {
+            if ($dt >= '2025-01-01') {
                 $lateRc[] = [
                     'id' => (int) ($rc->id ?? 0),
                     'ts' => strtotime($dt) ?: 0,
@@ -1408,12 +1419,15 @@ class PureOdooReportService
                 return true;
             }
             $oAmt = (float) ($rep->amount_untaxed ?? 0);
-            $oTs = strtotime(substr((string) ($rep->jo_date ?: $eff), 0, 10)) ?: 0;
+            $oJoTs = strtotime(substr((string) ($rep->jo_date ?: $eff), 0, 10)) ?: 0;
+            $oEffTs = strtotime(substr((string) ($eff ?: $rep->jo_date), 0, 10)) ?: 0;
             foreach ($lateRc as $cand) {
                 if (isset($usedRcIds[$cand['id']])) {
                     continue;
                 }
-                $dayDiff = ($oTs > 0 && $cand['ts'] > 0) ? abs($oTs - $cand['ts']) / 86400 : 999;
+                $dJo = ($oJoTs > 0 && $cand['ts'] > 0) ? abs($oJoTs - $cand['ts']) / 86400 : 999;
+                $dEff = ($oEffTs > 0 && $cand['ts'] > 0) ? abs($oEffTs - $cand['ts']) / 86400 : 999;
+                $dayDiff = min($dJo, $dEff);
                 if (abs($oAmt - $cand['amt']) <= 50.0 && $dayDiff <= 21.0) {
                     $usedRcIds[$cand['id']] = true;
                     return false;

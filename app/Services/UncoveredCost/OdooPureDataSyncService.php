@@ -702,7 +702,7 @@ class OdooPureDataSyncService
         foreach (array_chunk(array_keys($allBillIds), 500) as $bChunk) {
             $recs = $this->odoo->execute('account.move', 'read', [
                 $bChunk,
-                ['id', 'name', 'state', 'move_type', 'invoice_date', 'date', 'partner_id', 'amount_untaxed', 'amount_tax', 'amount_total'],
+                ['id', 'name', 'ref', 'state', 'move_type', 'invoice_date', 'date', 'partner_id', 'amount_untaxed', 'amount_tax', 'amount_total'],
             ]);
             foreach ($recs as $b) {
                 $billsById[(int) $b['id']] = $b;
@@ -814,6 +814,19 @@ class OdooPureDataSyncService
                 }
 
                 $selectedBills = !empty($postedBills) ? $postedBills : (!empty($draftBills) ? $draftBills : $cancelBills);
+                // When multiple bills share the same repair_id (e.g. a manual stock purchase bill
+                // created by duplicating an existing JO vendor bill in Odoo), keep ONLY the bill(s)
+                // whose Bill Reference (`ref`) contains this JO number if at least one matches.
+                $joNameForRef = trim((string) ($rep['name'] ?? ''));
+                if (count($selectedBills) > 1 && $joNameForRef !== '') {
+                    $refMatched = array_values(array_filter(
+                        $selectedBills,
+                        static fn (array $b): bool => stripos((string) ($b['ref'] ?? ''), $joNameForRef) !== false
+                    ));
+                    if (!empty($refMatched)) {
+                        $selectedBills = $refMatched;
+                    }
+                }
                 foreach ($selectedBills as $b) {
                     $mType = (string) ($b['move_type'] ?? '');
                     $sign = $mType === 'in_refund' ? -1.0 : 1.0;
