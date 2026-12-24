@@ -709,6 +709,49 @@ class OdooPureDataSyncService
             }
         }
 
+        // Fetch Vendor Bill lines booked to Account 118005 (By Yang Ditagihkan Kembali)
+        // so customer-reimbursable accident/repair costs are excluded per-line (and fully
+        // reimbursable JOs are skipped completely).
+        $reimbByMoveId = [];
+        if (!empty($allBillIds)) {
+            $reimbAccs = $this->odoo->execute('account.account', 'search_read', [
+                [['code', '=', '118005']],
+            ], ['fields' => ['id']]);
+            $reimbAccIds = array_values(array_filter(array_map(
+                static fn (array $a): int => (int) ($a['id'] ?? 0),
+                is_array($reimbAccs) ? $reimbAccs : []
+            )));
+            if (!empty($reimbAccIds)) {
+                foreach (array_chunk(array_keys($allBillIds), 500) as $bChunk) {
+                    $rLines = $this->odoo->execute('account.move.line', 'search_read', [
+                        [
+                            ['move_id', 'in', $bChunk],
+                            ['account_id', 'in', $reimbAccIds],
+                        ],
+                    ], ['fields' => ['id', 'move_id', 'display_type', 'price_subtotal', 'price_total']]);
+                    foreach (is_array($rLines) ? $rLines : [] as $rl) {
+                        $dt = (string) ($rl['display_type'] ?? '');
+                        if (in_array($dt, ['line_section', 'line_note', 'payment_term', 'tax'], true)) {
+                            continue;
+                        }
+                        $mId = $this->m2oId($rl['move_id'] ?? null);
+                        if ($mId === null) {
+                            continue;
+                        }
+                        $sub = (float) ($rl['price_subtotal'] ?? 0);
+                        $tot = (float) ($rl['price_total'] ?? $sub);
+                        if (!isset($reimbByMoveId[$mId])) {
+                            $reimbByMoveId[$mId] = ['untaxed' => 0.0, 'tax' => 0.0, 'total' => 0.0, 'line_count' => 0];
+                        }
+                        $reimbByMoveId[$mId]['untaxed'] += $sub;
+                        $reimbByMoveId[$mId]['tax'] += ($tot - $sub);
+                        $reimbByMoveId[$mId]['total'] += $tot;
+                        $reimbByMoveId[$mId]['line_count']++;
+                    }
+                }
+            }
+        }
+
         // Collect order_line_ids for repairs that have neither a posted vendor bill
         // nor a populated draft vendor bill (internal repairs and unbilled 'done' external JOs).
         $allFallbackLineIds = [];
@@ -785,6 +828,7 @@ class OdooPureDataSyncService
             $amtTax = 0.0;
             $amtTotal = 0.0;
             $usedBillCount = 0;
+            $hadReimbursableLines = false;
 
             if (!empty($bIds)) {
                 // Priority: posted vendor bills first; then populated draft bills; then populated
@@ -831,9 +875,17 @@ class OdooPureDataSyncService
                     $mType = (string) ($b['move_type'] ?? '');
                     $sign = $mType === 'in_refund' ? -1.0 : 1.0;
                     $usedBillCount++;
-                    $amtUntaxed += $sign * (float) ($b['amount_untaxed'] ?? 0);
-                    $amtTax += $sign * (float) ($b['amount_tax'] ?? 0);
-                    $amtTotal += $sign * (float) ($b['amount_total'] ?? 0);
+                    $bId = (int) ($b['id'] ?? 0);
+                    $reimb = $reimbByMoveId[$bId] ?? null;
+                    $reimbUntaxed = $reimb ? (float) $reimb['untaxed'] : 0.0;
+                    $reimbTax = $reimb ? (float) $reimb['tax'] : 0.0;
+                    $reimbTotal = $reimb ? (float) $reimb['total'] : 0.0;
+                    if ($reimb !== null && ($reimb['line_count'] ?? 0) > 0) {
+                        $hadReimbursableLines = true;
+                    }
+                    $amtUntaxed += $sign * ((float) ($b['amount_untaxed'] ?? 0) - $reimbUntaxed);
+                    $amtTax += $sign * ((float) ($b['amount_tax'] ?? 0) - $reimbTax);
+                    $amtTotal += $sign * ((float) ($b['amount_total'] ?? 0) - $reimbTotal);
                     $bName = $this->cleanStr($b['name'] ?? null);
                     if ($bName !== null && $bName !== '/') {
                         $billNames[] = $bName;
@@ -846,6 +898,11 @@ class OdooPureDataSyncService
                         $billVendor = $this->m2oName($b['partner_id'] ?? null);
                     }
                 }
+            }
+
+            // Exclude JOs whose vendor bill(s) are 100% Account 118005 (By Yang Ditagihkan Kembali)
+            if ($hadReimbursableLines && abs($amtUntaxed) < 0.01 && abs($amtTotal) < 0.01) {
+                continue;
             }
 
             $isExternal = !empty($bIds) || empty($rep['is_internal_repair']);
